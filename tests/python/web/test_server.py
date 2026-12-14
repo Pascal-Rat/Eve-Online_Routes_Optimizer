@@ -571,7 +571,7 @@ def test_web_http_boundary_serves_assets_and_rejects_nonlocal_host(
         with urlopen(f"{base}/", timeout=2) as response:  # noqa: S310 - loopback test server
             html = response.read().decode()
             assert response.status == 200
-            assert "Optimize &amp; prove" in html
+            assert "Find route" in html
             assert "Content-Security-Policy" in response.headers
         with urlopen(f"{base}/api/status", timeout=2) as response:  # noqa: S310
             status = json.load(response)
@@ -731,29 +731,13 @@ def test_web_assets_are_packaged_as_external_csp_safe_resources() -> None:
         for name in ("app.js", "jobs.js", "planner_form.js", "route_view.js", "workspace_view.js")
     )
     assert '<script type="module" src="app.js"></script>' in html
-    assert "Optimality is relative" in html
-    assert "Use all SDE regions" in html
-    assert "Match security bands" in html
-    assert "NPC Empire" in html
-    assert "Gate-by-gate itinerary" in html
-    assert 'id="execution-lock-banner"' in html
-    assert 'id="execution-top-pill"' in html
-    assert "Resume current route" in html
-    assert 'id="duration-minutes"' in html
-    assert "Gate threat awareness" in html
-    assert "0.5+ shown; raw ≥ 0.45" in html
-    assert "Reward ceiling" in html and "How was this checked?" in html
-    assert "comma separated" not in html
-    assert "security_bands" in javascript
-    assert "threat_categories" in javascript
-    assert "jump_path_systems" in javascript
-    assert "system_relaxation_bound_isk" in javascript
-    assert "hydratePlannerFromPlan" in javascript
-    assert "Live execution restored." in javascript
-    assert "Planning is locked while an execution session is active" in javascript
+    assert html.count("<script") == 1
+    assert "<style" not in html and " onclick=" not in html
+    assert 'href="styles.css"' in html
+    assert 'url("flight.svg")' in css
+    illustration, mime = asset("flight.svg")
+    assert b"<svg" in illustration and mime.startswith("image/svg+xml")
     assert "127.0.0.1" not in javascript  # API calls remain same-origin under the loopback server.
-    assert "--cyan" in css
-    assert ".execution-lock-banner" in css
     with pytest.raises(FileNotFoundError):
         asset("../pyproject.toml")
 

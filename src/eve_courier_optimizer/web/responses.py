@@ -213,6 +213,7 @@ def _decorate_route_step(
     if contract is not None:
         step["title"] = contract.title
         step["reward_isk"] = str(isk_units_to_decimal(contract.reward_units))
+        step["collateral_isk"] = str(isk_units_to_decimal(contract.collateral_units))
         step["volume_m3"] = str(volume_units_to_decimal(contract.volume_units))
         step["mandatory"] = mandatory
 

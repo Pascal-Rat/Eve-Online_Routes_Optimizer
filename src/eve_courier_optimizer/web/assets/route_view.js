@@ -1,301 +1,178 @@
-import { $, $$, fmtNumber, fmtISK, fmtDuration, makeCell } from "./display.js";
+import { $, fmtNumber, fmtISK, makeCell } from "./display.js";
 
-/** @param {string} selector @param {boolean} passed @param {string} yes @param {string} no */
-function setCheck(selector, passed, yes, no) {
-  const node = $(selector);
-  node.textContent = `${passed ? "✓" : "△"} ${passed ? yes : no}`;
-  node.classList.toggle("good", Boolean(passed));
-  node.classList.toggle("warn", !passed);
+/** @typedef {import("./contracts").PlanPayload} Plan */
+/** @typedef {import("./contracts").ExecutionPayload} Execution */
+/** @typedef {import("./contracts").TravelLegPayload} Leg */
+/** @typedef {import("./contracts").RouteStepPayload} Step */
+
+/** @param {string} text @param {string} className */
+function label(text, className) {
+  const node = document.createElement("span");
+  node.className = className;
+  node.textContent = text;
+  return node;
 }
 
-/** @param {import("./contracts").PlanPayload | null} plan */
-export function renderProof(plan) {
-  const empty = $("#proof-empty");
-  const content = $("#proof-content");
-  const badge = $("#proof-badge");
-  if (!plan?.certificate) {
-    empty.classList.remove("hidden");
-    content.classList.add("hidden");
-    badge.className = "proof-badge neutral";
-    badge.textContent = "Not solved";
-    return;
+/** @param {Leg} leg @param {Step | undefined} step */
+function stopDetails(leg, step) {
+  const extra = document.createElement("div");
+  extra.className = "stop-details";
+  const path = document.createElement("div");
+  path.className = "path";
+  for (const system of leg.jump_path_systems || []) {
+    if (path.childElementCount) path.append(" → ");
+    const sec = system.security_status === null ? "" : ` ${system.security_status.toFixed(2)}`;
+    path.append(label((system.name || system.system_id) + sec, system.security_band || ""));
   }
-  empty.classList.add("hidden");
-  content.classList.remove("hidden");
-  const cert = plan.certificate;
-  const proven = cert.status === "proven_optimal";
-  const global = proven && cert.scope_untruncated;
-  if (global) {
-    badge.className = "proof-badge success";
-    badge.textContent = "Optimal for this snapshot";
-  } else if (proven) {
-    badge.className = "proof-badge warning";
-    badge.textContent = "Optimal · truncated scope";
-  } else if (cert.status === "feasible_not_proven") {
-    badge.className = "proof-badge warning";
-    badge.textContent = "Feasible · proof open";
-  } else {
-    badge.className = "proof-badge error";
-    badge.textContent = cert.status === "proven_infeasible" ? "No feasible route" : "Search unfinished";
+  extra.append(path);
+  if (step) {
+    extra.append(label([
+      step.title, `Station #${step.location_id}`,
+      step.volume_m3 && `Parcel ${fmtNumber(step.volume_m3, 3)} m³`,
+      step.reward_isk && `Reward ${fmtISK(step.reward_isk, false)}`,
+      step.collateral_isk && `Collateral ${fmtISK(step.collateral_isk, false)}`,
+      `Hold after stop ${fmtNumber(step.cargo_after_m3, 3)} m³`,
+    ].filter(Boolean).join(" · "), "load"));
   }
-  $("#proof-objective").textContent = fmtISK(cert.objective_isk);
-  $("#proof-bound").textContent = fmtISK(cert.best_bound_isk);
-  $("#proof-gap").textContent = cert.relative_gap === null ? "--" : `${(Number(cert.relative_gap) * 100).toFixed(4)}%`;
-  $("#proof-time").textContent = `${Number(cert.wall_time_seconds).toFixed(2)} s`;
-  const eligible = plan.scope?.eligible_contracts;
-  const observed = plan.scope?.public_couriers_seen;
-  setCheck("#proof-scope-check", cert.scope_untruncated, "Full eligible scope retained", "Heuristic candidate truncation applied");
-  if (eligible !== undefined && observed !== undefined) {
-    $("#proof-scope-check").textContent += ` · ${fmtNumber(eligible)} eligible / ${fmtNumber(observed)} observed`;
-  }
-  const verified = cert.feasibility_verified;
-  $("#proof-feasible-check").classList.toggle("hidden", !verified);
-  setCheck("#proof-feasible-check", verified, "Route replay passed", "");
-  $("#proof-reference-check").classList.toggle("hidden", !cert.independent_reference_verified);
-  setCheck("#proof-reference-check", cert.independent_reference_verified, "Exhaustive search agreed", "");
-  const explanations = {
-    proven_optimal: cert.scope_untruncated
-      ? "No other eligible combination pays more under these trip rules."
-      : "This route is best among the retained jobs. Remove the candidate cap to check all eligible jobs.",
-    feasible_not_proven: "You can fly this route under the recorded rules. More search time may find a higher reward or lower the ceiling.",
-    proven_infeasible: "No route satisfies all mandatory stops and commitments. Check the time limit for the trip, cargo and deadlines.",
-    unknown: "The search ended before it could verify a route. Try a longer search.",
-  };
-  $("#proof-claim").textContent = explanations[cert.status];
-  const ceiling = cert.bound_strengthening.system_relaxation_bound_isk;
-  $("#proof-method").textContent = ceiling === null
-    ? cert.solver_name
-    : `${cert.solver_name} · The system tour gave a reward ceiling of ${fmtISK(ceiling)}.`;
-
+  return extra;
 }
 
-/** @param {import("./contracts").ExecutionPayload | null} execution */
-function executionMap(execution) {
-  /** @type {Map<number, import("./contracts").ActiveShipmentPayload>} */
-  const map = new Map();
-  for (const shipment of execution?.active_shipments || []) {
-    map.set(Number(shipment.contract.contract_id), shipment);
-  }
-  return map;
+/** @param {number} id @param {string} action */
+function recordButton(id, action) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "row-action";
+  button.dataset.action = action;
+  button.dataset.contractId = String(id);
+  button.textContent = `Record ${action}`;
+  button.setAttribute("aria-label", `Record ${action} #${id}`);
+  return button;
 }
 
-/** @param {import("./contracts").PlanPayload | null} plan @param {import("./contracts").ExecutionPayload | null} execution @param {boolean} pendingArm */
+/** @param {number} id @param {string} name */
+function markerButton(id, name) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "row-action";
+  button.textContent = "Mark reached";
+  button.dataset.systemId = String(id);
+  button.setAttribute("aria-label", `Mark ${name} reached`);
+  return button;
+}
+
+/** @param {Leg} leg */
+function jumpSummary(leg) {
+  const count = leg.jump_count ?? Math.max(0, leg.jump_path.length - 1);
+  const jumps = label(`${count} jump${count === 1 ? "" : "s"}`, "jumps");
+  // Two highsec endpoints can hide a dangerous crossing between them.
+  const bands = new Set(leg.jump_path_systems?.map(system => system.security_band));
+  if (count && bands.has("null")) jumps.append(label("Nullsec", "null"));
+  else if (count && bands.has("low")) jumps.append(label("Lowsec", "low"));
+  return jumps;
+}
+
+/** @param {Leg} leg @param {Step | undefined} step @param {boolean} loop */
+function stopRow(leg, step, loop) {
+  const row = document.createElement("li");
+  const stop = document.createElement("details");
+  const summary = document.createElement("summary");
+  const action = { pickup: "Pick up", delivery: "Deliver", waypoint: "Waypoint", finish: loop ? "Return" : "Finish" }[leg.kind];
+  const destination = leg.to_system_name || String(leg.to_system_id);
+  const target = label(destination, "system");
+  const last = leg.jump_path_systems?.at(-1);
+  if (last?.security_status != null) {
+    target.append(label(last.security_status.toFixed(2), last.security_band || ""));
+  }
+  const task = label(action, "task " + leg.kind);
+  if (step) task.append(label(`#${step.contract_id}`, "contract-id"));
+  const value = step?.action === "delivery" && step.reward_isk !== undefined
+    ? "+" + fmtISK(step.reward_isk)
+    : step?.volume_m3 !== undefined ? `${fmtNumber(step.volume_m3, 3)} m³` : "";
+  summary.append(
+    label(String(leg.sequence).padStart(2, "0"), "stop-no"),
+    target, task,
+    jumpSummary(leg),
+    label(value, step?.action === "delivery" ? "payout" : "volume"),
+  );
+  stop.append(summary, stopDetails(leg, step));
+  row.append(stop);
+  return row;
+}
+
+/** @param {Plan | null} plan @param {Execution | null} execution @param {boolean} pendingArm */
 export function renderRoute(plan, execution, pendingArm) {
-  const route = plan?.route || [];
-  $("#route-empty").classList.toggle("hidden", route.length > 0);
-  $("#route-wrap").classList.toggle("hidden", route.length === 0);
-  const tbody = $("#route-body");
-  tbody.replaceChildren();
-  const active = executionMap(execution);
-  const completed = new Set(
-    (execution?.completed_contract_ids || []).map((contractId) => Number(contractId)),
-  );
-  const lockedExecution = execution?.collateral_mode === "locked";
-  const live = Boolean(execution);
-  $$(".execution-column").forEach((cell) => cell.classList.toggle("hidden", !live));
+  const legs = plan?.travel_legs || [];
+  const stops = $("#route-body");
+  const fallback = $("#commitment-list");
+  stops.replaceChildren();
+  fallback.replaceChildren();
 
-  for (const step of route) {
-    const tr = document.createElement("tr");
-    tr.append(makeCell(String(step.sequence).padStart(2, "0")));
-
-    const actionTd = document.createElement("td");
-    const tag = document.createElement("span");
-    tag.className = `action-tag ${step.action}`;
-    tag.textContent = step.action;
-    actionTd.append(tag);
-    if (step.mandatory) {
-      const mandatory = document.createElement("span");
-      mandatory.className = "mandatory-tag";
-      mandatory.textContent = "MANDATORY";
-      actionTd.append(mandatory);
-    }
-    tr.append(actionTd);
-
-    const contractTd = document.createElement("td");
-    contractTd.className = "contract-cell";
-    const contractTitle = document.createElement("strong");
-    contractTitle.textContent = step.title || `Contract ${step.contract_id}`;
-    contractTitle.title = step.title || `Contract ${step.contract_id}`;
-    const contractId = document.createElement("small");
-    contractId.textContent = `#${step.contract_id}`;
-    contractTd.append(contractTitle, contractId);
-    tr.append(contractTd);
-
-    tr.append(makeCell(step.system_name || String(step.system_id)));
-    tr.append(makeCell(fmtNumber(step.jump_count)));
-    tr.append(makeCell(`${fmtNumber(step.cargo_after_m3, 3)} m³`));
-    tr.append(makeCell(fmtISK(step.collateral_after_isk)));
-    tr.append(makeCell(fmtISK(step.cumulative_reward_isk), "reward-cell"));
-
-    const liveTd = document.createElement("td");
-    liveTd.className = `execution-column${live ? "" : " hidden"}`;
-    if (live) {
-      const shipment = active.get(Number(step.contract_id));
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "row-action";
-      button.dataset.action = step.action;
-      button.dataset.contractId = String(step.contract_id);
-      if (completed.has(Number(step.contract_id))) {
-        button.disabled = true;
-        button.textContent = "Completed ✓";
-      } else if (pendingArm && !shipment) {
-        button.disabled = true;
-        button.textContent = "Not armed";
-      } else if (lockedExecution && !shipment) {
-        button.disabled = true;
-        button.textContent = "Not accepted";
-      } else if (step.action === "delivery" && (!shipment || !shipment.picked)) {
-        button.disabled = true;
-        button.textContent = "Await pickup";
-      } else if (step.action === "pickup" && shipment?.picked) {
-        button.disabled = true;
-        button.textContent = "Picked up ✓";
+  const active = new Map(execution?.active_shipments.map(s => [s.contract.contract_id, s]));
+  const completed = new Set(execution?.completed_contract_ids);
+  const markers = new Map(execution?.remaining_required_systems.map(s => [s.system_id, s.name]));
+  if (execution?.terminal_system_id && execution.current_system_id !== execution.terminal_system_id) {
+    markers.set(execution.terminal_system_id, execution.terminal_system_name || String(execution.terminal_system_id));
+  }
+  // Waypoints and the final leg have no matching contract action.
+  const steps = new Map(plan?.route.map(step => [`${step.contract_id}/${step.action}`, step]));
+  const covered = new Set();
+  for (const leg of legs) {
+    if (leg.kind === "finish" && leg.from_system_id === leg.to_system_id) continue;
+    const step = steps.get(`${leg.contract_id}/${leg.kind}`);
+    const row = stopRow(leg, step, !!plan?.model.return_to_start);
+    if (execution && step) {
+      const id = step.contract_id;
+      const shipment = active.get(id);
+      const picked = step.action === "pickup" && shipment?.picked;
+      if (completed.has(id) || picked) {
+        row.className = "done";
+        row.append(label("Done", "complete"));
       } else {
-        button.textContent = step.action === "pickup" ? "Record pickup" : "Record delivery";
+        const button = recordButton(id, step.action);
+        if (!shipment && (pendingArm || execution.collateral_mode === "locked")) {
+          button.disabled = true;
+          button.textContent = pendingArm ? "Await review" : "Not accepted";
+        } else if (step.action === "delivery" && !shipment?.picked) {
+          button.disabled = true;
+          button.textContent = "Await pickup";
+        } else {
+          covered.add(id);
+          if (shipment) {
+            row.querySelector("details")?.append(label(
+              "Deliver by " + new Date(shipment.deadline).toLocaleString(), "deadline",
+            ));
+          }
+        }
+        row.append(button);
       }
-      liveTd.append(button);
+    } else if (!step && markers.has(leg.to_system_id)) {
+      row.append(markerButton(leg.to_system_id, markers.get(leg.to_system_id) || ""));
+      markers.delete(leg.to_system_id);
     }
-    tr.append(liveTd);
-    tbody.append(tr);
+    stops.append(row);
   }
 
-  renderPilotRoute(plan, execution);
-}
-
-/** @param {import("./contracts").PlanPayload | null} plan @param {import("./contracts").ExecutionPayload | null} execution */
-function renderPilotRoute(plan, execution) {
-  const travelLegs = plan?.travel_legs || [];
-  const panel = $("#pilot-route");
-  const legs = $("#pilot-legs");
-  panel.classList.toggle("hidden", travelLegs.length === 0);
-  legs.replaceChildren();
-  if (!plan || !travelLegs.length) return;
-
-  const threatAware = (plan.model?.threat_categories?.length || 0) > 0;
-  $("#route-policy-badge").textContent = threatAware ? "Threat-filtered transit" : "Security-filtered transit";
-  $("#pilot-route-note").textContent = threatAware
-    ? "These are the actual shortest stargate paths used by the solved plan. Threat-blocked systems are excluded from transit as well as pickup and delivery endpoints; historical intel is not a safety guarantee."
-    : "These are the actual shortest stargate paths used by the solved plan. Every transit system obeys the selected security and manual-avoid policy.";
-
-  const pendingRequired = new Set(
-    (execution?.remaining_required_system_ids || []).map((systemId) => Number(systemId)),
-  );
-  const terminalSystemId = execution?.terminal_system_id === null
-    || execution?.terminal_system_id === undefined
-    ? null
-    : Number(execution.terminal_system_id);
-  const live = Boolean(execution);
-
-  for (const step of travelLegs) {
-    const leg = document.createElement("div");
-    leg.className = "pilot-leg";
-    const header = document.createElement("div");
-    header.className = "pilot-leg-header";
-    const title = document.createElement("strong");
-    title.textContent = `Leg ${String(step.sequence).padStart(2, "0")} · ${fmtNumber(step.jump_count)} jump${Number(step.jump_count) === 1 ? "" : "s"}`;
-    const targetGroup = document.createElement("div");
-    targetGroup.className = "pilot-leg-target";
-    const target = document.createElement("span");
-    const destination = step.to_system_name || step.to_system_id;
-    if (step.kind === "pickup" || step.kind === "delivery") {
-      target.textContent = `${step.kind.toUpperCase()} #${step.contract_id} · ${destination}`;
-    } else if (step.kind === "waypoint") {
-      target.textContent = `REQUIRED WAYPOINT · ${destination}`;
-    } else if (plan.model?.return_to_start) {
-      target.textContent = `RETURN TO START · ${destination}`;
-    } else {
-      target.textContent = `FINISH · ${destination}`;
-    }
-    targetGroup.append(target);
-
-    const destinationId = Number(step.to_system_id);
-    const markerNeeded = step.kind === "waypoint"
-      ? pendingRequired.has(destinationId)
-      : step.kind === "finish" && terminalSystemId === destinationId
-        && Number(execution?.current_system_id) !== destinationId;
-    if (live && markerNeeded) {
-      const marker = document.createElement("button");
-      marker.type = "button";
-      marker.className = "row-action route-system-action";
-      marker.textContent = "Mark reached";
-      marker.dataset.systemId = String(destinationId);
-      marker.dataset.systemName = String(destination);
-      targetGroup.append(marker);
-    }
-    header.append(title, targetGroup);
-
-    const path = document.createElement("div");
-    path.className = "pilot-path";
-    const systems = step.jump_path_systems || (step.jump_path || []).map((systemId) => ({
-      system_id: systemId,
-      name: String(systemId),
-      security_status: null,
-      security_band: null,
-    }));
-    systems.forEach((system, index) => {
-      if (index > 0) {
-        const arrow = document.createElement("span");
-        arrow.className = "pilot-arrow";
-        arrow.textContent = "→";
-        path.append(arrow);
-      }
-      const node = document.createElement("span");
-      node.className = `pilot-system${system.security_band ? ` ${system.security_band}` : ""}`;
-      const name = document.createElement("strong");
-      name.textContent = system.name || String(system.system_id);
-      node.append(name);
-      if (system.security_status !== null && system.security_status !== undefined) {
-        const security = document.createElement("small");
-        security.textContent = Number(system.security_status).toFixed(2);
-        node.append(security);
-      }
-      path.append(node);
-    });
-    leg.append(header, path);
-    legs.append(leg);
-  }
-}
-
-/** @param {import("./contracts").ExecutionPayload | null} execution */
-export function renderCommitments(execution) {
-  const list = $("#commitment-list");
-  list.replaceChildren();
-  for (const shipment of execution?.active_shipments || []) {
+  // A failed replan or an extension can leave real commitments without a displayed route.
+  for (const [id, shipment] of active) {
+    if (covered.has(id)) continue;
+    const target = shipment.picked ? shipment.destination_system_name : shipment.origin_system_name;
     const item = document.createElement("div");
-    item.className = "commitment-row";
-    const description = document.createElement("span");
-    const id = shipment.contract.contract_id;
-    const destination = shipment.picked ? shipment.destination_system_name : shipment.origin_system_name;
-    description.textContent = `#${id} · ${shipment.picked ? "Deliver at" : "Pick up at"} ${destination} · deadline ${new Date(shipment.deadline).toLocaleString()}`;
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "row-action";
-    const action = shipment.picked ? "delivery" : "pickup";
-    button.textContent = `Record ${action} #${id}`;
-    button.dataset.action = action;
-    button.dataset.contractId = String(id);
-    item.append(description, button);
-    list.append(item);
+    item.append(label(`#${id} · ${target} · Due ${new Date(shipment.deadline).toLocaleString()}`, "due"),
+      recordButton(id, shipment.picked ? "delivery" : "pickup"));
+    fallback.append(item);
   }
-  const markers = [...(execution?.remaining_required_systems || [])];
-  if (execution?.terminal_system_id && execution.current_system_id !== execution.terminal_system_id
-      && !markers.some((item) => item.system_id === execution.terminal_system_id)) {
-    markers.push({ system_id: execution.terminal_system_id, name: execution.terminal_system_name || String(execution.terminal_system_id) });
+  for (const [id, name] of markers) {
+    const button = markerButton(id, name);
+    button.textContent = `Mark ${name} reached`;
+    fallback.append(button);
   }
-  for (const system of markers) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "row-action";
-    button.textContent = `Mark ${system.name} reached`;
-    button.dataset.systemId = String(system.system_id);
-    button.dataset.systemName = system.name;
-    list.append(button);
-  }
+  $("#obligations").classList.toggle("hidden", !execution || (!!plan && !fallback.childElementCount));
+  return stops.childElementCount > 0;
 }
 
 /** @param {import("./contracts").RankingPayload | null} payload */
 export function renderRank(payload) {
+  $("#rank-card").classList.toggle("hidden", !payload);
   const items = payload?.items || [];
   $("#rank-empty").classList.toggle("hidden", items.length > 0);
   $("#rank-wrap").classList.toggle("hidden", items.length === 0);
@@ -306,12 +183,13 @@ export function renderRank(payload) {
     const tr = document.createElement("tr");
     const contractTd = document.createElement("td");
     contractTd.className = "contract-cell";
-    const title = document.createElement("strong");
-    title.textContent = item.title || `Contract ${item.contract_id}`;
-    title.title = item.title || `Contract ${item.contract_id}`;
-    const id = document.createElement("small");
-    id.textContent = `#${item.contract_id}`;
-    contractTd.append(title, id);
+    if (item.title) {
+      const title = document.createElement("strong");
+      title.textContent = item.title;
+      title.title = item.title;
+      contractTd.append(title);
+    }
+    contractTd.append(label(`#${item.contract_id}`, "contract-id"));
     tr.append(contractTd);
     tr.append(makeCell(`${item.origin} → ${item.destination}`));
     tr.append(makeCell(fmtISK(item.reward_isk), "reward-cell"));

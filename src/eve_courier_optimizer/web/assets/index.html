@@ -2,329 +2,197 @@
 <html lang="en">
   <head>
     <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="dark">
-    <meta
-      name="description"
-      content="Local control deck for scanning and optimizing EVE Online public courier contracts."
-    >
-    <title>EVE Courier Route Optimizer</title>
+    <meta name="description" content="Plan a haul across public EVE Online courier contracts.">
+    <title>Courier Planner · EVE Online</title>
     <link rel="stylesheet" href="styles.css">
   </head>
   <body>
     <a class="skip-link" href="#workspace">Skip to planner</a>
     <header class="topbar">
-      <div class="brand" aria-label="EVE Courier Route Optimizer">
-        <span class="brand-mark" aria-hidden="true">EC</span>
-        <span>
-          <strong>Courier Ops</strong>
-          <small>Route optimizer</small>
-        </span>
-      </div>
-      <div class="topbar-status">
-        <span class="pill local-pill"><span class="status-dot"></span>Local only</span>
-        <a class="pill execution-top-pill hidden" id="execution-top-pill" href="#execution-card">
-          <span class="execution-pulse" aria-hidden="true"></span>
-          <span id="execution-top-pill-text">Live route</span>
-        </a>
-        <span class="pill" id="sde-pill">SDE --</span>
-        <span class="pill" id="snapshot-pill">No snapshot</span>
+      <div class="shell bar-inner">
+        <svg class="logo" viewBox="0 0 42 38" fill="none" aria-hidden="true">
+          <path fill="currentColor" d="M1 19 39 2 26 36l-6-13 12-14-16 12z"/>
+          <path stroke="currentColor" stroke-width="2.6" d="m3 32 9-7m0 9 5-6"/>
+        </svg>
+        <h1>Courier Planner</h1><span class="game">EVE ONLINE</span>
+        <button class="link help-button" id="guide-button" type="button">Quick guide</button>
       </div>
     </header>
 
-    <main id="workspace" class="app-shell">
-      <section class="hero panel-inset" aria-labelledby="hero-title">
-        <div>
-          <p class="eyebrow">PUBLIC COURIER CONTROL DECK</p>
-          <h1 id="hero-title">Find the highest-paying route for your ship.</h1>
-          <p class="hero-copy">
-            Scan public contracts, set your limits and plan a trip. Ranking compares individual jobs.
-            Optimization chooses jobs that work well together.
-          </p>
-        </div>
-        <div class="workflow" aria-label="Planner workflow">
-          <div class="workflow-step active" id="step-scan"><b>01</b><span>Scan</span></div>
-          <div class="workflow-line"></div>
-          <div class="workflow-step" id="step-rank"><b>02</b><span>Inspect</span></div>
-          <div class="workflow-line"></div>
-          <div class="workflow-step" id="step-solve"><b>03</b><span>Prove</span></div>
-          <div class="workflow-line"></div>
-          <div class="workflow-step" id="step-run"><b>04</b><span>Run</span></div>
-        </div>
-      </section>
-
-      <section
-        class="execution-lock-banner hidden"
-        id="execution-lock-banner"
-        aria-labelledby="execution-lock-title"
-        aria-live="polite"
-      >
-        <div class="execution-lock-flag" aria-hidden="true">LIVE</div>
-        <div class="execution-lock-copy">
-          <p class="eyebrow">PERSISTED EXECUTION SESSION</p>
-          <h2 id="execution-lock-title">A courier route is still in progress</h2>
-          <p id="execution-lock-detail">
-            Scan, Rank and Solve stay locked while accepted courier commitments are protected.
-          </p>
-        </div>
-        <div class="execution-lock-actions">
-          <button class="button secondary compact" id="resume-execution" type="button">
-            Resume current route
-          </button>
-          <button class="button secondary compact hidden" id="end-execution-banner" type="button">
-            End execution
-          </button>
-        </div>
-      </section>
-
-      <div class="planner-grid">
-        <aside class="controls panel" aria-labelledby="inputs-title">
-          <div class="panel-heading">
-            <div>
-              <p class="eyebrow">MISSION PARAMETERS</p>
-              <h2 id="inputs-title">Planner inputs</h2>
+    <main class="shell" id="workspace">
+      <div id="notice" class="notice hidden" role="status" aria-live="polite">
+        <div></div><button class="icon" type="button" aria-label="Dismiss" id="dismiss">×</button>
+      </div>
+      <div class="layout">
+        <aside class="panel controls">
+          <section id="live-tools" class="hidden" aria-label="Active trip">
+            <div class="heading"><h2>In flight</h2><strong id="exec-system"></strong></div>
+            <dl class="stats">
+              <div><dt>Active contracts</dt><dd id="exec-active"></dd></div>
+              <div><dt>Cargo</dt><dd id="exec-cargo"></dd></div>
+              <div><dt>Collateral</dt><dd id="exec-collateral"></dd></div>
+              <div><dt>Fly until</dt><dd id="exec-until"></dd></div>
+            </dl>
+            <p id="execution-guidance"></p>
+            <button type="button" id="replan-button" class="primary">Refresh &amp; replan</button>
+            <div class="extend">
+              <input id="extend-minutes" aria-label="Extra minutes" type="number" min="1" step="1" value="60">
+              <span>min</span><button type="button" id="extend-horizon">Add time</button>
             </div>
-            <button class="icon-button" id="reset-defaults" type="button" title="Restore defaults">
-              ↺
-            </button>
-          </div>
+            <div class="heading">
+              <a id="download-state" href="/download/execution.json" download>Export trip</a>
+              <button type="button" class="link" id="reset-execution">Reset trip</button>
+            </div>
+          </section>
 
           <form id="planner-form">
-            <fieldset>
-              <legend>Market scope</legend>
-              <div class="field full">
-                <label for="region-search">Regions <em>search &amp; add</em></label>
-                <div class="selection-box" id="region-selection">
-                  <div class="chip-list" id="region-chips" aria-live="polite"></div>
-                  <div class="autocomplete">
-                    <input
-                      id="region-search"
-                      autocomplete="off"
-                      placeholder="Search a region…"
-                      role="combobox"
-                      aria-autocomplete="list"
-                      aria-expanded="false"
-                      aria-controls="region-options"
-                    >
-                    <div class="suggestion-menu hidden" id="region-options" role="listbox"></div>
-                  </div>
-                </div>
-                <div class="picker-actions">
-                  <button class="text-button" id="security-regions" type="button">Match security bands</button>
-                  <button class="text-button" id="empire-regions" type="button">NPC Empire</button>
-                  <button class="text-button" id="all-regions" type="button">Use all SDE regions</button>
-                  <button class="text-button muted-action" id="clear-regions" type="button">Clear</button>
-                </div>
-                <small id="region-scope-help">Security-compatible acquisition keeps mixed regions and skips regions that cannot contain a permitted pickup.</small>
+            <section id="trip-settings">
+              <div class="heading">
+                <h2>Trip settings</h2>
+                <button class="link" id="reset-defaults" type="button" title="Restore defaults">Reset</button>
               </div>
-              <div class="field full">
-                <label for="start">Start system <em>type to search</em></label>
+              <div class="field">
+                <label for="start">Start system</label>
                 <div class="autocomplete">
-                  <input
-                    id="start"
-                    name="start"
-                    value="Jita"
-                    autocomplete="off"
-                    placeholder="e.g. Jita"
-                    role="combobox"
-                    aria-autocomplete="list"
-                    aria-expanded="false"
-                    aria-controls="start-options"
-                    required
-                  >
+                  <input id="start" value="Jita" autocomplete="off" role="combobox" required
+                    aria-autocomplete="list" aria-expanded="false" aria-controls="start-options">
                   <div class="suggestion-menu hidden" id="start-options" role="listbox"></div>
                 </div>
               </div>
-            </fieldset>
-
-            <fieldset>
-              <legend>Ship &amp; session</legend>
               <div class="field-row">
                 <label class="field">
                   <span>Cargo <em>m³</em></span>
                   <input id="cargo-m3" type="number" min="0" step="0.001" value="62500" required>
-                  <small>0 is valid for route-only use with required systems or a finish.</small>
                 </label>
                 <div class="field">
                   <label for="collateral-isk">Collateral <em>ISK</em></label>
                   <div class="unit-input">
-                    <input id="collateral-isk" aria-describedby="collateral-preview" type="text" inputmode="decimal" value="1" required>
+                    <input id="collateral-isk" aria-describedby="collateral-preview" inputmode="decimal" value="1" required>
                     <select id="collateral-unit" aria-label="Collateral unit">
-                      <option value="isk">ISK</option>
-                      <option value="k">K</option>
-                      <option value="m">M</option>
-                      <option value="b" selected>B</option>
+                      <option value="isk">ISK</option><option value="k">K</option>
+                      <option value="m">M</option><option value="b" selected>B</option>
                     </select>
                   </div>
-                  <small id="collateral-preview">= 1.00B ISK · suffixes like 750M also work</small>
+                  <small id="collateral-preview" class="hidden"></small>
                 </div>
               </div>
               <div class="field-row">
                 <div class="field">
-                  <span>Time budget <em>hours + minutes</em></span>
+                  <span>Flight time</span>
                   <div class="duration-input">
                     <label><input id="duration-hours" aria-label="Time budget hours" type="number" min="0" step="1" value="3"><b>h</b></label>
                     <label><input id="duration-minutes" aria-label="Time budget minutes" type="number" min="0" max="59" step="1" value="0"><b>m</b></label>
                   </div>
                 </div>
                 <label class="field">
-                  <span>Collateral model</span>
+                  <span>Accept jobs</span>
                   <select id="collateral-mode">
-                    <option value="locked" selected>Locked at start</option>
-                    <option value="rolling">Rolling at pickup</option>
+                    <option value="locked" selected>Before flight</option>
+                    <option value="rolling">At pickup</option>
                   </select>
-                  <small id="collateral-model-help">Locked assumes every selected contract is accepted before departure.</small>
                 </label>
               </div>
-              <label class="field full">
-                <span>Simultaneous contracts <em>optional</em></span>
-                <input id="max-simultaneous-contracts" type="number" min="0" step="1" placeholder="Unlimited">
-                <small>Limits picked but not yet delivered courier contracts. Blank is unlimited; 0 permits no courier parcel.</small>
-              </label>
-              <div class="field full security-field">
-                <span>Allowed security <em>any combination</em></span>
-                <div class="security-band-grid" role="group" aria-label="Allowed security bands">
-                  <label class="security-choice high">
-                    <input type="checkbox" name="security-band" value="high" checked>
-                    <span><strong>High</strong><small>0.5+ shown; raw ≥ 0.45</small></span>
-                  </label>
-                  <label class="security-choice low">
-                    <input type="checkbox" name="security-band" value="low">
-                    <span><strong>Low</strong><small>0.0–0.45</small></span>
-                  </label>
-                  <label class="security-choice null">
-                    <input type="checkbox" name="security-band" value="null">
-                    <span><strong>Null</strong><small>≤ 0.0</small></span>
-                  </label>
-                </div>
-                <small>CCP's route model uses the unrounded SDE value: high starts at raw 0.45. Every non-empty combination is supported; disallowed bands cannot be used even as transit.</small>
-              </div>
-              <div class="field full">
-                <label for="avoid-search">Avoid systems <em>optional</em></label>
-                <div class="selection-box compact-selection" id="avoid-selection">
-                  <div class="chip-list" id="avoid-chips" aria-live="polite"></div>
-                  <div class="autocomplete">
-                    <input
-                      id="avoid-search"
-                      autocomplete="off"
-                      placeholder="Search and add systems…"
-                      role="combobox"
-                      aria-autocomplete="list"
-                      aria-expanded="false"
-                      aria-controls="avoid-options"
-                    >
-                    <div class="suggestion-menu hidden" id="avoid-options" role="listbox"></div>
-                  </div>
+              <small id="rolling-warning" class="hidden">Reuse collateral after delivery. Later listings may disappear.</small>
+              <div class="field">
+                <span>Allowed space</span>
+                <div class="security" role="group" aria-label="Allowed security bands">
+                  <label class="high"><input type="checkbox" name="security-band" value="high" checked>Highsec</label>
+                  <label class="low"><input type="checkbox" name="security-band" value="low">Lowsec</label>
+                  <label class="null"><input type="checkbox" name="security-band" value="null">Nullsec</label>
                 </div>
               </div>
-
-              <div class="risk-card route-policy-card">
-                <label class="toggle-row">
-                  <input id="return-to-start" type="checkbox" checked>
-                  <span>
-                    <strong>Return to start</strong>
-                    <small>Loop route, enabled by default</small>
-                  </span>
-                </label>
-                <div class="field full">
-                  <label for="required-search">Required route systems <em>optional</em></label>
-                  <div class="selection-box compact-selection" id="required-selection">
-                    <div class="chip-list" id="required-chips" aria-live="polite"></div>
-                    <div class="autocomplete">
-                      <input
-                        id="required-search"
-                        autocomplete="off"
-                        placeholder="Search systems the route must visit…"
-                        role="combobox"
-                        aria-autocomplete="list"
-                        aria-expanded="false"
-                        aria-controls="required-options"
-                      >
-                      <div class="suggestion-menu hidden" id="required-options" role="listbox"></div>
+              <label class="check"><input id="return-to-start" type="checkbox" checked>Return to start</label>
+              <div class="field hidden" id="finish-system-field">
+                <label for="finish-system">Finish system</label>
+                <div class="autocomplete">
+                  <input id="finish-system" autocomplete="off" placeholder="Anywhere" role="combobox"
+                    aria-autocomplete="list" aria-expanded="false" aria-controls="finish-options" disabled>
+                  <div class="suggestion-menu hidden" id="finish-options" role="listbox"></div>
+                </div>
+              </div>
+              <details id="route-options">
+                <summary>Waypoints &amp; avoidance <small id="filter-count"></small></summary>
+                <div class="options">
+                  <div class="field" id="required-field">
+                    <label for="required-search">Required route systems</label>
+                    <div class="selection-box" id="required-selection">
+                      <div class="chip-list" id="required-chips" aria-live="polite"></div>
+                      <div class="autocomplete">
+                        <input id="required-search" autocomplete="off" placeholder="Add a waypoint…"
+                          role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="required-options">
+                        <div class="suggestion-menu hidden" id="required-options" role="listbox"></div>
+                      </div>
                     </div>
                   </div>
-                  <small>Every selected system must be visited at least once; CP-SAT chooses their order.</small>
-                </div>
-                <div class="field full" id="finish-system-field">
-                  <label for="finish-system">Finish system <em>optional when loop is off</em></label>
-                  <div class="autocomplete">
-                    <input
-                      id="finish-system"
-                      autocomplete="off"
-                      placeholder="Open route, or search a required destination"
-                      role="combobox"
-                      aria-autocomplete="list"
-                      aria-expanded="false"
-                      aria-controls="finish-options"
-                      disabled
-                    >
-                    <div class="suggestion-menu hidden" id="finish-options" role="listbox"></div>
+                  <div class="field" id="avoid-field">
+                    <label for="avoid-search">Avoid systems</label>
+                    <div class="selection-box" id="avoid-selection">
+                      <div class="chip-list" id="avoid-chips" aria-live="polite"></div>
+                      <div class="autocomplete">
+                        <input id="avoid-search" autocomplete="off" placeholder="Add a system…"
+                          role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="avoid-options">
+                        <div class="suggestion-menu hidden" id="avoid-options" role="listbox"></div>
+                      </div>
+                    </div>
                   </div>
-                  <small id="finish-system-help">Loop enabled: the route must finish back at its start.</small>
-                </div>
-              </div>
-
-              <div class="risk-card">
-                <label class="toggle-row">
-                  <input id="gank-awareness" type="checkbox">
-                  <span>
-                    <strong>Gate threat awareness</strong>
-                    <small>Optional zKill killmail evidence</small>
-                  </span>
-                </label>
-                <div class="risk-settings hidden" id="gank-settings">
-                  <div class="risk-category-grid" role="group" aria-label="Threat categories">
-                    <label><input type="checkbox" name="threat-category" value="suicide_gank" checked><span>Suicide gank</span></label>
-                    <label><input type="checkbox" name="threat-category" value="smartbomb" checked><span>Smartbomb</span></label>
-                    <label><input type="checkbox" name="threat-category" value="heavy_interdictor" checked><span>HIC / tackle</span></label>
-                    <label><input type="checkbox" name="threat-category" value="carrier" checked><span>Carrier</span></label>
-                    <label><input type="checkbox" name="threat-category" value="gate_camp" checked><span>Multi-pilot camp</span></label>
-                    <label><input type="checkbox" name="threat-category" value="hauler_loss" checked><span>Hauler loss</span></label>
-                    <label class="broad-risk"><input type="checkbox" name="threat-category" value="any_gate_pvp"><span>Any gate PvP</span></label>
+                  <label class="check"><input id="gank-awareness" type="checkbox">Avoid gate threats via zKill</label>
+                  <div class="risk-settings hidden" id="gank-settings">
+                    <div class="risk-category-grid" role="group" aria-label="Threat categories">
+                      <label><input type="checkbox" name="threat-category" value="suicide_gank" checked><span>Suicide gank</span></label>
+                      <label><input type="checkbox" name="threat-category" value="smartbomb" checked><span>Smartbomb</span></label>
+                      <label><input type="checkbox" name="threat-category" value="heavy_interdictor" checked><span>HIC / tackle</span></label>
+                      <label><input type="checkbox" name="threat-category" value="carrier" checked><span>Carrier</span></label>
+                      <label><input type="checkbox" name="threat-category" value="gate_camp" checked><span>Multi-pilot camp</span></label>
+                      <label><input type="checkbox" name="threat-category" value="hauler_loss" checked><span>Hauler loss</span></label>
+                      <label class="broad-risk"><input type="checkbox" name="threat-category" value="any_gate_pvp"><span>Any gate PvP</span></label>
+                    </div>
+                    <div class="field-row risk-numbers">
+                      <label class="field">
+                        <span>Avoid after <em>events</em></span>
+                        <input id="threat-min-events" type="number" min="1" step="1" value="1">
+                      </label>
+                      <label class="field">
+                        <span>Lookback <em>hours</em></span>
+                        <select id="threat-window-hours">
+                          <option value="1">1 hour</option>
+                          <option value="2" selected>2 hours</option>
+                          <option value="4">4 hours</option>
+                          <option value="6">6 hours</option>
+                          <option value="12">12 hours</option>
+                          <option value="24">24 hours</option>
+                          <option value="72">3 days</option>
+                          <option value="168">7 days</option>
+                        </select>
+                      </label>
+                      <label class="field">
+                        <span>Gate radius <em>km</em></span>
+                        <input id="threat-gate-radius-km" type="number" min="0" step="10" value="250">
+                      </label>
+                    </div>
+                    <p id="risk-data-status">Enable this option, then scan to capture zKill evidence.</p>
                   </div>
-                  <div class="field-row risk-numbers">
-                    <label class="field">
-                      <span>Avoid after <em>events</em></span>
-                      <input id="threat-min-events" type="number" min="1" step="1" value="1">
-                    </label>
-                    <label class="field">
-                      <span>Lookback <em>hours</em></span>
-                      <select id="threat-window-hours">
-                        <option value="1">1 hour · very fresh</option>
-                        <option value="2" selected>2 hours · recommended</option>
-                        <option value="4">4 hours</option>
-                        <option value="6">6 hours</option>
-                        <option value="12">12 hours</option>
-                        <option value="24">24 hours</option>
-                        <option value="72">3 days</option>
-                        <option value="168">7 days</option>
-                      </select>
-                    </label>
-                    <label class="field">
-                      <span>Gate radius <em>km</em></span>
-                      <input id="threat-gate-radius-km" type="number" min="0" step="10" value="250">
-                    </label>
-                  </div>
-                  <p id="risk-data-status">Enable this option, then scan to capture zKill evidence.</p>
                 </div>
-                <p class="risk-disclaimer">
-                  Pure NPC/CONCORD losses are excluded. A loss counts only when zKill identifies its
-                  location as a gate or the victim position lies inside the selected SDE gate radius.
-                  Coverage and any unfinished pagination are recorded with the proof.
-                </p>
-              </div>
-            </fieldset>
-
+              </details>
+            </section>
             <details class="advanced">
-              <summary>Timing and search limits</summary>
+              <summary>Timing &amp; limits</summary>
               <div class="advanced-body">
-                <div class="field-row">
+                <div id="flight-timing">
+                  <div class="field-row">
+                    <label class="field">
+                      <span>Seconds / jump</span>
+                      <input id="seconds-per-jump" type="number" min="1" step="1" value="60">
+                    </label>
+                    <label class="field">
+                      <span>Seconds / stop</span>
+                      <input id="service-seconds" type="number" min="0" step="1" value="30">
+                    </label>
+                  </div>
                   <label class="field">
-                    <span>Seconds / jump</span>
-                    <input id="seconds-per-jump" type="number" min="1" step="1" value="60">
-                  </label>
-                  <label class="field">
-                    <span>Service seconds</span>
-                    <input id="service-seconds" type="number" min="0" step="1" value="30">
+                    <span>Max parcels on board</span>
+                    <input id="max-simultaneous-contracts" type="number" min="0" step="1" placeholder="Unlimited">
                   </label>
                 </div>
                 <div class="field-row">
@@ -332,239 +200,140 @@
                     <span>Search time</span>
                     <select id="time-limit">
                       <option value="30">30 seconds</option>
-                      <option value="60" selected>1 minute · recommended</option>
+                      <option value="60" selected>1 minute</option>
                       <option value="120">2 minutes</option>
                       <option value="300">5 minutes</option>
                       <option value="600">10 minutes</option>
                     </select>
-                    <small>More time can improve the route or narrow the reward gap.</small>
                   </label>
                   <label class="field">
-                    <span>Solver workers</span>
+                    <span>CPU workers</span>
                     <select id="workers">
-                      <option value="1">1 · single worker</option>
+                      <option value="1">1</option>
                       <option value="2">2</option>
-                      <option value="4" selected>4 · balanced default</option>
-                      <option value="8">8 · larger CPUs</option>
+                      <option value="4" selected>4</option>
+                      <option value="8">8</option>
                     </select>
                   </label>
                 </div>
-                <label class="field full candidate-cap">
-                  <span>Candidate cap <em>leave blank for global proof scope</em></span>
+                <label class="field">
+                  <span>Max jobs to compare</span>
                   <input id="max-candidates" type="number" min="1" step="1" placeholder="No cap">
-                  <small>A cap can exclude the best combination. Leave it empty to compare every eligible job.</small>
+                  <small>Leave blank to consider every eligible contract.</small>
                 </label>
               </div>
             </details>
-
-            <div class="action-stack">
-              <button class="button secondary" id="scan-button" type="button">
-                <span class="button-index">01</span> Scan public contracts
-              </button>
-              <button class="button secondary" id="rank-button" type="button" disabled>
-                <span class="button-index">02</span> Rank opportunities
-              </button>
-              <button class="button primary" id="solve-button" type="button" disabled>
-                <span class="button-index">03</span> Optimize &amp; prove
-              </button>
-            </div>
           </form>
         </aside>
 
-        <section class="results" aria-label="Optimization results">
-          <div id="notice" class="notice info" role="status" aria-live="polite">
-            <span class="notice-icon" aria-hidden="true">i</span>
-            <div><strong>Ready.</strong> Start by scanning one or more regions.</div>
-          </div>
-
-          <div class="metrics-grid">
-            <article class="metric panel">
-              <span class="metric-label">Contracts observed</span>
-              <strong class="metric-value" id="metric-observed">--</strong>
-              <small id="metric-scope">Scan a region to establish scope</small>
-            </article>
-            <article class="metric panel reward-metric">
-              <span class="metric-label">Planned reward</span>
-              <strong class="metric-value" id="metric-reward">--</strong>
-              <small id="metric-selected">No route solved yet</small>
-            </article>
-            <article class="metric panel">
-              <span class="metric-label">Route duration</span>
-              <strong class="metric-value" id="metric-duration">--</strong>
-              <small id="metric-route">Modelled from your timing inputs</small>
-            </article>
-          </div>
-
-          <article class="proof-card panel" id="proof-card">
-            <div class="panel-heading proof-heading">
-              <div>
-                <p class="eyebrow">OPTIMALITY CERTIFICATE</p>
-                <h2>Proof status</h2>
-              </div>
-              <span class="proof-badge neutral" id="proof-badge">Not solved</span>
-            </div>
-            <div class="proof-empty" id="proof-empty">
-              <div class="proof-orbit" aria-hidden="true"><span></span></div>
-              <p>Compare your route’s reward with the most any route could earn.</p>
-            </div>
-            <div class="proof-content hidden" id="proof-content">
-              <div class="proof-numbers">
-                <div><span>Route reward</span><strong id="proof-objective">--</strong></div>
-                <div><span>Reward ceiling</span><strong id="proof-bound">--</strong></div>
-                <div><span>Relative gap</span><strong id="proof-gap">--</strong></div>
-                <div><span>Search time</span><strong id="proof-time">--</strong></div>
-              </div>
-              <div class="proof-checks">
-                <span id="proof-scope-check">○ Full eligible scope</span>
-                <span id="proof-feasible-check">○ Independent feasibility simulation</span>
-                <span id="proof-reference-check">○ Independent small-case reference</span>
-              </div>
-              <p class="proof-claim" id="proof-claim"></p>
-              <details class="model-note">
-                <summary>How was this checked?</summary>
-                <p id="proof-method"></p>
-                <p>Optimality is relative to the scanned listings, your route rules and estimated travel times. Check availability before accepting contracts.</p>
-              </details>
-            </div>
-          </article>
-
-          <article class="panel route-card">
-            <div class="panel-heading">
-              <div>
-                <p class="eyebrow">RECOMMENDED SEQUENCE</p>
-                <h2>Route manifest</h2>
-              </div>
-              <div class="table-tools">
-                <a class="text-link disabled" id="download-plan" href="/download/plan.json">Plan JSON ↓</a>
-              </div>
-            </div>
-            <div class="empty-state" id="route-empty">
-              <span class="empty-mark" aria-hidden="true">↝</span>
-              <strong>No route yet</strong>
-              <p>Optimize a scanned snapshot to build the pickup and delivery sequence.</p>
-            </div>
-            <div class="table-scroll hidden" id="route-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>Action</th>
-                    <th>Contract</th>
-                    <th>System</th>
-                    <th>Jumps</th>
-                    <th>Cargo after</th>
-                    <th>Collateral after</th>
-                    <th>Reward earned</th>
-                    <th class="execution-column hidden">Live action</th>
-                  </tr>
-                </thead>
-                <tbody id="route-body"></tbody>
-              </table>
-            </div>
-            <section class="pilot-route hidden" id="pilot-route" aria-labelledby="pilot-route-title">
-              <div class="pilot-route-heading">
-                <div>
-                  <p class="eyebrow">PILOT DIRECTIONS</p>
-                  <h3 id="pilot-route-title">Gate-by-gate itinerary</h3>
+        <div class="results">
+          <section class="panel market" id="market">
+            <div class="sky" aria-hidden="true"></div>
+            <div class="market-body">
+              <div class="heading">
+                <div id="scan-intro">
+                  <h2>Public contracts</h2>
+                  <p>Find courier jobs between NPC stations.</p>
                 </div>
-                <span class="route-policy-badge" id="route-policy-badge">Policy-routed</span>
+                <div id="scan-result" class="hidden">
+                  <h2><span id="metric-observed"></span> contracts</h2>
+                  <small id="metric-scope"></small>
+                </div>
+                <button type="button" id="scan-button" class="primary">Scan contracts</button>
               </div>
-              <p class="pilot-route-note" id="pilot-route-note"></p>
-              <div class="pilot-legs" id="pilot-legs"></div>
-            </section>
-          </article>
+              <div class="picker-actions" role="group" aria-label="Regions to scan">
+                <small>Next scan</small>
+                <button id="security-regions" type="button" aria-pressed="true" title="Regions with systems in your allowed space">By security</button>
+                <button id="empire-regions" type="button" aria-pressed="false" title="NPC Empire regions in your allowed space">Empire</button>
+                <button id="all-regions" type="button" aria-pressed="false">All regions</button>
+                <button id="custom-regions" type="button" aria-pressed="false">Custom</button>
+              </div>
+              <div class="field" id="region-field">
+                <label for="region-search">Regions <em>search &amp; add</em></label>
+                <div class="selection-box" id="region-selection">
+                  <div class="chip-list" id="region-chips" aria-live="polite"></div>
+                  <div class="autocomplete">
+                    <input id="region-search" autocomplete="off" placeholder="Search regions…"
+                      role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="region-options">
+                    <div class="suggestion-menu hidden" id="region-options" role="listbox"></div>
+                  </div>
+                </div>
+              </div>
+              <small id="region-scope-help"></small>
+              <div id="market-actions" class="hidden">
+                <button class="primary" type="button" id="solve-button" disabled>Find route</button>
+                <button type="button" id="rank-button" disabled>Compare jobs</button>
+              </div>
+            </div>
+          </section>
 
-          <article class="panel execution-card hidden" id="execution-card">
-            <div class="panel-heading">
-              <div>
-                <p class="eyebrow">LIVE RUN</p>
-                <h2>Execution &amp; replanning</h2>
-              </div>
-              <span class="pill" id="execution-state-pill">Plan ready</span>
+          <section class="panel hidden" id="rank-card">
+            <div class="heading">
+              <h2>Single jobs</h2><small id="rank-count"></small>
+              <button type="button" class="icon" id="close-rank" aria-label="Close comparison">×</button>
             </div>
-            <div class="execution-stats" id="execution-stats">
-              <div><span>Current system</span><strong id="exec-system">--</strong></div>
-              <div><span>Active commitments</span><strong id="exec-active">0</strong></div>
-              <div><span>Cargo in use</span><strong id="exec-cargo">0 m³</strong></div>
-              <div><span>Locked collateral</span><strong id="exec-collateral">0 ISK</strong></div>
-            </div>
-            <div class="commit-box" id="commit-box">
-              <label class="confirm-row" id="locked-confirm-row">
-                <input id="locked-confirm" type="checkbox">
-                <span>
-                  <strong>I accepted every selected contract in EVE.</strong>
-                  Locked mode assumes their collateral is committed immediately.
-                </span>
-              </label>
-              <button class="button primary compact" id="start-execution" type="button">
-                Arm this plan for execution
-              </button>
-            </div>
-            <div class="live-tools hidden" id="live-tools">
-              <p id="execution-guidance">
-                Record pickups, deliveries, and required route milestones as they actually happen. The next
-                replan keeps every accepted shipment and trip target mandatory.
-              </p>
-              <div id="commitment-list" aria-label="Accepted commitments and pending route systems"></div>
-              <div class="horizon-extension">
-                <label for="extend-minutes">Extend planning horizon (minutes)</label>
-                <input id="extend-minutes" type="number" min="1" step="1" value="60">
-                <button class="button secondary compact" id="extend-horizon" type="button">Extend horizon</button>
-                <small>Adds time from the later of now or the current horizon. Contract deadlines stay unchanged.</small>
-              </div>
-              <div class="live-actions">
-                <button class="button secondary compact" id="replan-button" type="button">
-                  Refresh market &amp; replan
-                </button>
-                <a class="text-link" id="download-state" href="/download/execution.json">Execution JSON ↓</a>
-                <button class="text-button danger" id="reset-execution" type="button">Reset live session</button>
-              </div>
-            </div>
-          </article>
-
-          <article class="panel opportunities-card">
-            <div class="panel-heading">
-              <div>
-                <p class="eyebrow">SINGLE-CONTRACT BASELINE</p>
-                <h2>Opportunity ranking</h2>
-              </div>
-              <span class="pill" id="rank-count">Not ranked</span>
-            </div>
-            <p class="section-help">
-              Useful for inspection only. The exact solver can interleave pickups and deliveries and is not
-              restricted to this single-contract ordering.
-            </p>
-            <div class="empty-state compact-empty" id="rank-empty">
-              <strong>No ranking yet</strong>
-              <p>Scan, then rank with the same limits you plan to solve.</p>
-            </div>
-            <div class="table-scroll hidden" id="rank-wrap">
+            <p id="rank-empty">No jobs fit these settings.</p>
+            <div class="table-scroll" id="rank-wrap">
               <table>
-                <thead>
-                  <tr>
-                    <th>Contract</th>
-                    <th>Lane</th>
-                    <th>Reward</th>
-                    <th>Volume</th>
-                    <th>Collateral</th>
-                    <th>Solo jumps</th>
-                    <th>ISK / hour</th>
-                    <th>Reward / collateral</th>
-                  </tr>
-                </thead>
+                <thead><tr>
+                  <th>Contract</th><th>Route</th><th>Reward</th><th>Cargo</th>
+                  <th>Collateral</th><th>Jumps</th><th>ISK/h</th><th title="Reward divided by collateral">Ratio</th>
+                </tr></thead>
                 <tbody id="rank-body"></tbody>
               </table>
             </div>
+          </section>
+
+          <section id="obligations" class="panel hidden">
+            <h2>Remaining stops</h2>
+            <p>Use Refresh &amp; replan to get an updated route.</p>
+            <div id="commitment-list"></div>
+          </section>
+
+          <article id="route-card" class="panel hidden">
+            <div class="heading">
+              <h2 id="route-title">Your route</h2>
+              <span id="proof-badge"></span>
+            </div>
+            <dl class="totals" id="totals">
+              <div><dt>Reward</dt><dd id="metric-reward"></dd></div>
+              <div><dt>ISK / hour</dt><dd id="metric-rate"></dd></div>
+              <div><dt>Jumps</dt><dd id="metric-jumps"></dd></div>
+              <div><dt>Flight time</dt><dd id="metric-duration"></dd></div>
+            </dl>
+            <p id="route-empty" class="hidden"></p>
+            <div id="route-wrap" class="hidden">
+              <ol id="route-body" aria-label="Route stops"></ol>
+            </div>
+            <div id="commit-box" class="hidden">
+              <label class="check" id="locked-confirm-row">
+                <input id="locked-confirm" type="checkbox">I accepted these contracts in EVE.
+              </label>
+              <button class="primary" type="button" id="start-execution">Start trip</button>
+            </div>
+            <details id="proof-card">
+              <summary>Route details</summary>
+              <p id="proof-claim"></p>
+              <div id="proof-numbers"></div>
+              <a id="download-plan" href="/download/plan.json" download>Export route</a>
+            </details>
           </article>
-        </section>
+        </div>
       </div>
     </main>
 
-    <footer>
-      <span>EVE Courier Route Optimizer · runs on your machine</span>
-      <span>Uses public ESI + bundled SDE route data · not affiliated with CCP Games</span>
-    </footer>
-
+    <dialog id="guide" aria-labelledby="guide-title">
+      <div class="heading">
+        <h2 id="guide-title">Quick guide</h2>
+        <form method="dialog"><button class="icon" aria-label="Close guide">×</button></form>
+      </div>
+      <p><b>Scan</b> for public courier contracts. The security filter applies to every jump. Optional zKill reports can miss threats.</p>
+      <p><b>Find route</b> maximizes gross ISK within your time and ship limits. Compare jobs ranks individual contracts by ISK per hour.</p>
+      <p><b>Open a stop</b> to see its gates. Check the station and contract ID in EVE. Choose Before flight to accept all jobs up front, or At pickup to reuse collateral.</p>
+      <p><b>Start trip</b> to track your haul locally. Record pickups and deliveries in the planner after you make them in EVE. Replanning keeps accepted jobs.</p>
+      <small id="sde-pill"></small>
+      <small>Public ESI data · Independent of CCP Games</small>
+    </dialog>
     <div class="busy-layer hidden" id="busy-layer" role="alert" aria-live="assertive">
       <div class="busy-card">
         <span class="spinner" aria-hidden="true"></span>
@@ -572,7 +341,7 @@
           <strong id="busy-title">Working…</strong>
           <small id="busy-detail"></small>
           <small id="busy-elapsed"></small>
-          <button id="cancel-job" class="button secondary compact hidden" type="button">Cancel operation</button>
+          <button id="cancel-job" class="hidden" type="button">Cancel operation</button>
         </div>
       </div>
     </div>

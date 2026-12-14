@@ -1,51 +1,43 @@
-# How the solver finds and proves a route
+# How the solver works
 
-The planner chooses which contracts to take and when to pick up and deliver each parcel.
-It maximizes **total gross reward**. Expenses, market changes and risk are outside that calculation.
-The [domain guide](DOMAIN.md) explains the snapshot, travel rules and collateral modes.
+The solver chooses **which jobs to take and in what order to fly them**. It maximizes gross
+reward within your time budget. ISK per hour is for comparison. Costs and losses are excluded.
 
-## A small example you can check yourself
+Suppose you have a 10 m³ hold and time for one trip between two stations.
 
-Your ship starts at the pickup station. You have ten minutes, just enough for one flight to
-the delivery station. Assume zero service time, ample collateral and no other restrictions.
-
-| Contract | Cargo | Reward |
+| Job | Cargo | Reward |
 | --- | ---: | ---: |
 | A | 6 m³ | 9M ISK |
 | B | 5 m³ | 8M ISK |
 | C | 5 m³ | 8M ISK |
 
-With a 10 m³ hold, A has the highest individual reward. Choosing it leaves 4 m³ and rules out
-both other jobs. Choosing B and C fills the hold and earns **16M ISK**. Every route either
-includes A and earns at most 9M, or skips A and earns at most 16M. That proves the 16M route
-is optimal.
+A pays the most on its own, but the remaining 4 m³ fits neither parcel. **B + C earn 16M ISK**.
+That is the best possible haul because every combination containing A earns at most 9M.
 
-## How the planner scales up
+## From scan to route
 
-**Find a route.** Start with accepted work and required systems. For each optional parcel,
-look for a cheap place to insert its pickup and a later delivery. A pickup can fit at departure
-and still overload the ship halfway through the trip. The planner tracks capacity along every
-leg. An independent simulation checks every route before the planner can recommend it.
+1. **Map the legs.** Remove disallowed systems, then find shortest stargate paths between stops.
+   Travel time is jumps × seconds per jump, plus service time for each pickup and delivery.
+2. **Build a first route.** Start with accepted work and required systems. Try inserting each
+   new pickup and a later delivery. Check how much cargo and collateral each leg needs.
+3. **Look for a better combination.** For large searches, a simplified tour of systems can
+   set a reward ceiling by relaxing pickup order. The planner tries to turn those jobs into
+   a valid trip. If needed, OR-Tools CP-SAT searches individual pickups and deliveries.
+   Special searches can solve a shared haul lane or a return trip with collateral locked up front earlier.
+4. **Replay the route.** An independent check follows the itinerary, verifying travel, pickup
+   order, cargo, collateral, deadlines and reward.
 
-**Find a ceiling.** Suppose a route through three stations could earn 22M if the ship could
-ignore pickup order. That gives the real route a ceiling of 22M. The planner tries to fit
-those jobs into a valid trip, moving some jobs or trying different ones when necessary.
-A failed attempt leaves the ceiling intact. The full solver can then search individual events.
+## Reading the result
 
-**Skip work when possible.** A single haul lane can be solved by packing each trip. Some
-return trips with locked collateral can instead be solved by testing contract combinations
-in reward order. Either shortcut can finish the proof before the larger models are built.
+**Best reward** means no combination in the search pays more. **Higher reward possible** means
+the route passed replay but the proof is open. If **Route details** shows a ceiling of 22M
+and your route pays 20M, another search could add at most 2M.
 
-## When the proof is finished
+**No route fits** means the requirements conflict. **Search unfinished** means the solver ran
+out of time without verifying a route or ruling one out.
 
-| Result | How to use it |
-| --- | --- |
-| Proven optimal | Route reward equals the ceiling. Check whether a candidate cap narrowed the scope. |
-| Feasible, proof open | You have a verified route. With 20M earned and a 22M ceiling, at most 2M remains to find. |
-| Proven infeasible | Even the mandatory requirements cannot all be met. Check deadlines, capacity and required travel. |
-| Unknown | Search ended without a verified route or a proof of infeasibility. A longer search may help. |
+Every proof covers the scanned jobs and your settings. **Limited jobs** means the search
+excluded candidates. A reward proof leaves open whether an equally profitable trip could be faster.
 
-A zero-reward trip can be feasible. For example, the ship may have to visit a waypoint even if
-no contract fits. A reward proof also leaves open whether a quicker route can earn the same amount.
-
-For the model equations, limits and implementation, see [Optimization and proof](OPTIMIZATION.md).
+[Search code](../src/eve_courier_optimizer/optimization/optimizer.py) ·
+[Route replay](../src/eve_courier_optimizer/verification/route_replay.py)

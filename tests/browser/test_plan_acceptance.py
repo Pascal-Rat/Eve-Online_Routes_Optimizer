@@ -16,7 +16,7 @@ def test_two_tabs_cannot_apply_a_proposal_the_older_tab_never_reviewed(
     app.scan({"regions": [10]})
     app.solve(planning_payload())
     page.goto(web_session.url)
-    expect(page.get_by_role("button", name="Arm this plan for execution")).to_be_enabled()
+    expect(page.get_by_role("button", name="Start trip")).to_be_enabled()
     second = page.context.new_page()
     try:
         seed_snapshot(
@@ -30,17 +30,15 @@ def test_two_tabs_cannot_apply_a_proposal_the_older_tab_never_reviewed(
         second.goto(web_session.url)
         second.get_by_label(re.compile("^Start system")).fill("Alpha")
         second.get_by_role("option", name=re.compile("Alpha")).first.click()
-        second.get_by_role("button", name=re.compile("Optimize & prove"), exact=False).click()
-        expect(second.get_by_role("button", name="Arm this plan for execution")).to_be_enabled(
-            timeout=15000
-        )
+        second.get_by_role("button", name=re.compile("Find route"), exact=False).click()
+        expect(second.get_by_role("button", name="Start trip")).to_be_enabled(timeout=15000)
         page.locator("#locked-confirm").check()
-        page.get_by_role("button", name="Arm this plan for execution").click()
+        page.get_by_role("button", name="Start trip").click()
         expect(page.locator("#notice")).to_contain_text("workspace changed")
         assert app.trip is None
         page.reload()
         page.locator("#locked-confirm").check()
-        page.get_by_role("button", name="Arm this plan for execution").click()
+        page.get_by_role("button", name="Start trip").click()
         expect(page.locator("#exec-active")).to_have_text("2")
     finally:
         second.close()
@@ -56,7 +54,7 @@ def test_rolling_replan_requires_apply_before_using_the_refreshed_policy(
     page.goto(web_session.url)
     expect(page.locator("#replan-button")).to_be_enabled()
     page.locator("#replan-button").click()
-    apply = page.get_by_role("button", name="Apply revised plan to execution")
+    apply = page.get_by_role("button", name="Apply new route")
     expect(apply).to_be_visible(timeout=15000)
     expect(apply).to_be_enabled()
     expect(page.locator('#route-body button[data-action="pickup"]')).to_be_disabled()

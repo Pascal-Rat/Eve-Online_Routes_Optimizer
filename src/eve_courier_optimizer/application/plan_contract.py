@@ -141,6 +141,7 @@ class RouteStepPayload(TypedDict):
     jump_path_systems: NotRequired[list[PathSystem]]
     title: NotRequired[str]
     reward_isk: NotRequired[str]
+    collateral_isk: NotRequired[str]
     volume_m3: NotRequired[str]
     mandatory: NotRequired[bool]
 

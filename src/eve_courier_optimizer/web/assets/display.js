@@ -72,11 +72,11 @@ export function fmtDuration(seconds) {
 export function showNotice(kind, title, detail) {
   const notice = $("#notice");
   notice.className = `notice ${kind}`;
-  $("#notice .notice-icon").textContent = kind === "error" ? "!" : kind === "success" ? "✓" : kind === "warning" ? "!" : "i";
   $("#notice div").replaceChildren();
   const strong = document.createElement("strong");
   strong.textContent = `${title} `;
   $("#notice div").append(strong, document.createTextNode(detail));
+  if (kind === "error" || kind === "warning") notice.scrollIntoView({ block: "nearest" });
 }
 
 /** @param {string} text @param {string} [className] */

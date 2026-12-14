@@ -81,9 +81,7 @@ def test_completed_plan_job_validates_its_result_before_display(
             "PlanResponse.plan.model.start_system_id has an invalid primitive type"
         )
     else:
-        expect(notice).to_contain_text(
-            "Replan is ready but not armed yet"
-            if operation == "replan"
-            else "Global optimum proven"
-        )
+        if operation == "replan":
+            expect(notice).to_contain_text("Review the new route")
+        expect(page.locator("#proof-badge")).to_contain_text("Best reward")
         expect(page.locator("#route-wrap")).to_be_visible()

@@ -65,5 +65,23 @@ def test_restoration_rejects_a_missing_required_policy_field(
     page.route("**/api/status", lambda route: route.fulfill(json=payload))
     page.reload()
     expect(page.locator("#notice")).to_contain_text("does not match its declared type")
-    expect(page.get_by_role("button", name="Arm this plan for execution")).to_be_hidden()
+    expect(page.get_by_role("button", name="Start trip")).to_be_hidden()
     expect(page.locator("#route-wrap")).to_be_hidden()
+
+
+def test_restored_route_keeps_security_bands_for_the_next_solve(
+    page: Page, web_session: WebSession
+) -> None:
+    app = web_session.app
+    app.scan({"regions": [10]})
+    app.solve({**planning_payload(), "security_bands": ["high", "low"]})
+    page.goto(web_session.url)
+    expect(page.locator("#route-wrap")).to_be_visible()
+    for band in ("high", "low"):
+        expect(page.locator(f'input[name="security-band"][value="{band}"]')).to_be_checked()
+    expect(page.locator('input[name="security-band"][value="null"]')).not_to_be_checked()
+    with page.expect_request("**/api/jobs") as request:
+        page.locator("#solve-button").click()
+    payload = json_object(request.value.post_data_json, "request")
+    assert json_object(payload["input"], "input")["security_bands"] == ["high", "low"]
+    expect(page.locator("#busy-layer")).to_be_hidden(timeout=15000)

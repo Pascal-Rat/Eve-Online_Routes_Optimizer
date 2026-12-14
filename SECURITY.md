@@ -1,34 +1,24 @@
-# Security policy
+# Storage and security
 
-## Supported version
+Keep the planner on `127.0.0.1`. The server assumes a trusted local user.
+Public scans need no credentials. Exports, logs and screenshots can disclose your route and cargo.
 
-Security fixes target the current code on the default branch.
+## Back up a trip
 
-## Reporting a vulnerability
+Stop the server before copying `workspace.json`. Keep the matching application and map version.
+Use `eve-courier web --workspace PATH` to choose another folder.
 
-Please do not publish credentials, tokens, private route data, or a working exploit in a public
-issue. If GitHub private vulnerability reporting is enabled for the repository, use **Security >
-Report a vulnerability**. Otherwise, open a minimal issue that says a private security report is
-needed without including sensitive details.
+| Platform | Default workspace |
+| --- | --- |
+| Linux | `$XDG_DATA_HOME/eve-courier-route-optimizer` or `~/.local/share/eve-courier-route-optimizer` |
+| macOS | `~/Library/Application Support/EveCourierRouteOptimizer` |
+| Windows | `%LOCALAPPDATA%/EveCourierRouteOptimizer` |
 
-For ordinary bugs that do not expose private information or bypass a security restriction, use
-the [bug report form](https://github.com/Pascal-Rat/Eve-Online_Routes_Optimizer/issues/new?template=bug_report.yml).
+If another tab changes the trip, reload and review it. If the file is corrupt, restore a valid
+backup and reconcile your outstanding deliveries with EVE.
 
-## Security boundary
+## Report a vulnerability
 
-The web interface runs on your own computer and listens at `127.0.0.1`, the local loopback address.
-It is designed for a local user and is not hardened as a public internet service. Exposing it
-through a proxy or to an untrusted network requires additional authentication, encrypted transport,
-request protections and a security review of that deployment.
-
-The public courier workflow does not require EVE OAuth credentials. Do not commit ESI client
-secrets, refresh tokens, access tokens, personal execution state, or private contract data.
-
-Local plans and execution files can reveal your intended route and accepted jobs even though the
-contract scan uses public data. Check exports, logs and screenshots before attaching them to an
-issue. The [storage reference](docs/INTERFACES.md#where-files-are-stored) explains where those files
-live. Workspace revisions, proposal identities and process locks prevent stale acceptance and
-competing application writes. Bounded connections, read deadlines and response/decompression limits
-reduce accidental resource exhaustion. These controls do not authenticate other local processes or
-protect against a user who can edit the workspace directly. See the
-[model and recovery limits](docs/DOMAIN.md#current-beta-limitations).
+Security fixes target `main`. Use GitHub **Security → Report a vulnerability** if available.
+Otherwise open a minimal issue requesting a private channel. Keep credentials, private data
+and exploit details out of public reports.

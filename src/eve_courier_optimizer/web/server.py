@@ -38,6 +38,7 @@ def asset(name: str) -> tuple[bytes, str]:
     if name not in {
         "index.html",
         "styles.css",
+        "flight.svg",
         "app.js",
         "jobs.js",
         "workspace_view.js",

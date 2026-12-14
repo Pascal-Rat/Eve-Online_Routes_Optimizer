@@ -1,10 +1,10 @@
-import { $, fmtNumber, fmtISK, fmtDuration, showNotice } from "./display.js";
+import { $, fmtNumber, fmtDuration, showNotice } from "./display.js";
 import { api, ApiError } from "./api.js";
 import { decode } from "./contract_validation.js";
 import { PlanningForm } from "./planner_form.js";
 import { runJob, waitForJob, cancelJob } from "./jobs.js";
 import { renderRank } from "./route_view.js";
-import { renderSnapshot, renderTrip, updateSnapshotAge, setWorkflow } from "./workspace_view.js";
+import { renderSnapshot, renderTrip, updateSnapshotAge } from "./workspace_view.js";
 
 /** @typedef {import('./contracts').PlanPayload} Plan */
 /** @typedef {import('./contracts').ExecutionPayload} Execution */
@@ -52,11 +52,12 @@ function setBusy(active, title = "Working…", detail = "") {
  * @param {() => Promise<T | null>} action @returns {Promise<T | null | undefined>} */
 async function withBusy(title, detail, action) {
   if (state.busy) return;
+  $("#notice").classList.add("hidden");
   setBusy(true, title, detail);
   const started = performance.now();
   const elapsed = () => {
     const seconds = (performance.now() - started) / 1000;
-    $("#busy-elapsed").textContent = `Elapsed ${fmtDuration(seconds)} · you can return to this page while it runs`;
+    $("#busy-elapsed").textContent = `${fmtDuration(seconds)} elapsed`;
   };
   elapsed();
   const timer = setInterval(elapsed, 1000);
@@ -81,18 +82,6 @@ function updateButtons() {
   $("#scan-button").disabled = state.busy || live;
   $("#rank-button").disabled = !hasSnapshot || state.busy || live;
   $("#solve-button").disabled = !hasSnapshot || state.busy || live;
-  const lockHint = "Planning is locked while an execution session is active. Resume the current route, refresh and replan, or end the execution session first.";
-  for (const selector of ["#scan-button", "#rank-button", "#solve-button"]) {
-    const button = $(selector);
-    if (live) {
-      button.title = lockHint;
-      button.setAttribute("aria-describedby", "execution-lock-detail");
-    } else {
-      if (button.title === lockHint) button.removeAttribute("title");
-      button.removeAttribute("aria-describedby");
-    }
-  }
-  $("#download-plan").classList.toggle("disabled", !state.plan);
 }
 
 /** @param {Snapshot | null} snapshot */
@@ -108,17 +97,17 @@ function setTrip(plan, execution) {
   if (state.plan !== plan) $("#locked-confirm").checked = false;
   state.plan = plan;
   state.execution = execution;
-  renderTrip(plan, execution, state.pendingArm);
-  setWorkflow(execution ? "run" : plan ? "solve" : state.snapshot ? "rank" : "scan");
+  renderTrip(plan, execution, state.canArm);
+  if (execution) renderRank(null);
   updateButtons();
 }
 
 async function extendHorizon() {
-  const result = await withBusy("Extending planning horizon…", "Preserving every contract deadline.",
+  const result = await withBusy("Adding flight time…", "Preserving every contract deadline.",
     () => mutate("/api/execution/extend", { minutes: $("#extend-minutes").value }));
   if (!result) return;
   setTrip(null, result.execution);
-  showNotice("success", "Planning horizon extended.", "Accepted contracts and their deadlines are unchanged. Replan to compute a new route.");
+  showNotice("success", "Flight time extended.", "Deadlines stay fixed. Replan to update the route.");
 }
 
 /** @returns {Promise<void>} */
@@ -139,15 +128,17 @@ async function loadStatus() {
     setSnapshot(payload.snapshot);
     form.hydratePlannerFromPlan(payload.plan);
     setTrip(payload.plan, payload.execution);
-    if (payload.job?.operation === "rank" && payload.job.status === "completed") {
+    if (!payload.execution && payload.job?.operation === "rank" && payload.job.status === "completed") {
       renderRank(decode(payload.job.result, "RankResponse"));
     }
     if (payload.warnings?.length) {
       showNotice("warning", "Saved proposal needs attention.", payload.warnings.join(" "));
-    } else if (payload.execution) {
-      showNotice("warning", "Live execution restored.", "This route survived the restart. Planning controls remain locked until you end the session; use the persistent banner above to resume it.");
-    } else if (payload.snapshot) {
-      showNotice("info", "Snapshot restored.", "You can inspect or solve it immediately, or scan again for a fresh market observation.");
+    } else if (payload.snapshot_requires_refresh) {
+      showNotice("warning", "Map updated.", "Refresh contracts before planning.");
+    } else if (state.pendingArm) {
+      reviewNewRoute();
+    } else if (!state.execution && state.plan?.certificate.feasibility_verified && !state.canArm) {
+      showNotice("info", "Saved route.", "Use Find route again before starting this trip.");
     }
   } catch (error) {
     if (error instanceof ApiError && error.kind === "network") {
@@ -188,64 +179,39 @@ async function scan() {
   }
   const result = await withBusy(
     "Scanning public courier contracts…",
-    form.regionScope === "all"
-      ? "Scanning all contract regions with bounded ESI concurrency; gate intel is limited to the proof-safe reachable route envelope."
-      : form.regionScope === "security"
-        ? "Skipping SDE regions that contain no system in the selected security bands; mixed regions are retained."
-        : "Using bounded ESI concurrency and cache/rate-limit handling; gate intel covers every region this configured route could traverse.",
+    body.include_threat_intel ? "Checking listings and gate reports." : "Checking listings in the selected regions.",
     () => runJob("scan", body, "ScanResponse", state.revision),
   );
   if (!result?.snapshot) return;
   setSnapshot(result.snapshot);
   setTrip(null, null);
   renderRank(null);
-  const riskRequested = $("#gank-awareness").checked;
-  const riskReady = Boolean(result.snapshot.threat_intel_fetched_at);
-  const incompleteRegions = result.snapshot.threat_incomplete_region_ids?.length || 0;
-  const riskComplete = riskReady && incompleteRegions === 0;
-  const scope = result.snapshot.region_names.length > 4
-    ? `${result.snapshot.region_names.length} regions`
-    : result.snapshot.region_names.join(", ");
-  showNotice(
-    !riskRequested || riskComplete ? "success" : "warning",
-    "Snapshot captured.",
-    `${fmtNumber(result.snapshot.contracts)} public couriers observed across ${scope}. ${riskReady ? `${fmtNumber(result.snapshot.gate_threat_events)} gate-relevant zKill events captured${incompleteRegions ? `; ${incompleteRegions} region observations are incomplete` : ""}.` : riskRequested ? "Gate intel is unavailable; normal solving still works." : "Gate intel was not requested."}`,
-  );
+  if (body.include_threat_intel && (!result.snapshot.threat_intel_fetched_at ||
+      result.snapshot.threat_incomplete_region_ids.length)) {
+    showNotice("warning", "Gate reports incomplete.", "Some recent losses may be missing.");
+  }
 }
 
 async function rank() {
   const result = await withBusy(
-    "Ranking feasible opportunities…",
-    "Applying endpoint, security, danger-policy, capacity, collateral, expiry and horizon filters.",
+    "Comparing jobs…", "Checking solo rewards per hour.",
     () => runJob("rank", form.plannerPayload(), "RankResponse", state.revision),
   );
   if (!result) return;
   renderRank(result);
-  setWorkflow("rank");
-  const truncated = !result.scope.scope_untruncated;
-  showNotice(
-    truncated ? "warning" : "success",
-    `${fmtNumber(result.scope.eligible_contracts)} contracts are individually eligible.`,
-    truncated ? "A heuristic candidate cap is active, so any subsequent optimality proof has a truncated scope." : "No heuristic candidate truncation is active.",
-  );
+  if (!result.scope.scope_untruncated) showNotice("warning", "Job limit active.", "Some contracts were skipped.");
+  $("#rank-card").scrollIntoView({ block: "nearest" });
 }
 
 async function solve() {
-  const cap = $("#max-candidates").value.trim();
   const result = await withBusy(
-    "Optimizing route & proving reward…",
-    cap ? "Exact inside the retained candidate set. The certificate will mark the global scope as truncated." : "No candidate cap: the solver is working over every eligible contract retained by safe reductions.",
+    "Finding a route…", "Checking cargo, collateral and flight time.",
     () => runJob("solve", form.plannerPayload(), "PlanResponse", state.revision),
   );
   if (!result) return;
+  renderRank(null);
   setTrip(result.plan, result.execution);
-  const cert = result.plan.certificate;
-  const global = cert.status === "proven_optimal" && cert.scope_untruncated;
-  showNotice(
-    global ? "success" : "warning",
-    global ? "Global optimum proven for this model and snapshot." : "Route solved; read the certificate scope.",
-    global ? `Reward ${fmtISK(result.plan.summary.total_reward_isk)} matches the solver's best bound.` : cert.claim,
-  );
+  $("#route-card").scrollIntoView({ block: "nearest" });
 }
 
 async function startExecution() {
@@ -256,110 +222,78 @@ async function startExecution() {
     return;
   }
   const result = await withBusy(
-    "Arming execution state…",
-    "Persisting accepted commitments so replanning cannot silently drop them.",
+    "Saving trip…", "Keeping accepted contracts for replanning.",
     () => mutate("/api/execution/start", { proposal_id: state.proposalId, confirm_locked_acceptance: locked && selected > 0 && $("#locked-confirm").checked }),
   );
   if (!result) return;
   setTrip(state.plan, result.execution);
-  showNotice("success", "Execution session armed.", "Use the route-table buttons to record real pickups and deliveries.");
+  $("#workspace").scrollIntoView({ block: "start" });
 }
 
-/** @param {string | undefined} action @param {string} contractId */
-async function recordAction(action, contractId) {
-  if (!action || !contractId) return;
-  const invalidatesReview = state.pendingArm;
+/** @param {HTMLButtonElement} button */
+async function recordStop(button) {
+  const { action, contractId, systemId } = button.dataset;
+  const progress = contractId ? { action, contract_id: contractId } : { action: "route_system", system_id: systemId };
+  const reviewing = state.pendingArm;
   const result = await withBusy(
-    `Recording ${action}…`,
-    `Contract #${contractId}; the transition is validated before persistent state is changed.`,
-    () => mutate("/api/action", { action, contract_id: contractId, at: "now" }),
+    "Saving progress…", button.textContent || "",
+    () => mutate("/api/action", { ...progress, at: "now" }),
   );
   if (!result) return;
   setTrip(state.plan, result.execution);
-  if (invalidatesReview) {
-    showNotice(
-      "warning",
-      `${action === "pickup" ? "Pickup" : "Delivery"} recorded; proposal expired.`,
-      `Contract #${contractId} changed the live state, so the unarmed revised plan is no longer armable. Refresh and replan again from the new facts.`,
-    );
-  } else {
-    showNotice("success", `${action === "pickup" ? "Pickup" : "Delivery"} recorded.`, `Contract #${contractId} is reflected in the live execution state.`);
-  }
-}
-
-/** @param {string} systemId @param {string | undefined} systemName */
-async function recordRouteSystem(systemId, systemName) {
-  const invalidatesReview = state.pendingArm;
-  const result = await withBusy(
-    "Recording route progress…",
-    `${systemName} is being marked as reached in the persisted execution state.`,
-    () => mutate("/api/action", { action: "route_system", system_id: systemId, at: "now" }),
-  );
-  if (!result) return;
-  setTrip(state.plan, result.execution);
-  showNotice(
-    invalidatesReview ? "warning" : "success",
-    invalidatesReview ? "Route progress recorded; proposal expired." : "Route progress recorded.",
-    invalidatesReview
-      ? `${systemName} is now satisfied, and the unarmed revised plan must be recomputed from this new state.`
-      : `${systemName} is now satisfied for this trip.`,
-  );
+  if (reviewing) showNotice("warning", "Trip updated.", "Replan again before applying a new route.");
 }
 
 async function replan() {
   const result = await withBusy(
-    "Refreshing market & replanning…",
-    "Accepted contracts remain mandatory; fresh public opportunities may be added around them.",
+    "Updating route…",
+    "Keeping accepted jobs and checking new listings.",
     () => runJob("replan", { ...form.plannerPayload(), refresh: true }, "PlanResponse", state.revision),
   );
   if (!result) return;
   setSnapshot(result.snapshot);
   form.hydratePlannerFromPlan(result.plan);
   setTrip(result.plan, result.execution);
-  if (result.plan.certificate?.status === "proven_infeasible") {
-    if ((result.execution?.active_count || 0) > 0) {
-      showNotice(
-        "error",
-        "Remaining trip is proven infeasible.",
-        "The accepted commitments cannot all fit the remaining time and route policy. The execution session is still usable: record actual progress and replan again, or reset only if you deliberately want to stop preserving those commitments.",
-      );
-    } else {
-      showNotice(
-        "warning",
-        "This trip is proven infeasible.",
-        "No accepted courier commitments remain, so you can safely end execution and start a fresh plan with different route or time constraints.",
-      );
-    }
-    return;
-  }
-  if (state.pendingArm) {
-    showNotice("warning", "Replan is ready but not armed yet.", "Review the new certificate and route. In locked mode, accept any newly selected contracts in EVE before applying the revised plan.");
-  } else if (state.canArm) {
-    showNotice("success", "Replan ready.", "Existing accepted shipments remain mandatory; future optional jobs become commitments only when you record their pickups.");
-  }
+  if (state.pendingArm) reviewNewRoute();
+}
+
+function reviewNewRoute() {
+  showNotice("warning", "Review the new route.", "Your current trip stays active until you apply the changes.");
 }
 
 async function resetExecution() {
   const canEndSafely = Boolean(state.execution?.can_end_safely);
   const question = canEndSafely
-    ? "End this execution session and unlock a new scan and plan?"
-    : "Reset the persisted live execution session? Accepted courier commitments are still recorded. Continue only if you deliberately want the optimizer to stop preserving them.";
+    ? "End this trip and plan another?"
+    : "Forget this trip and its accepted contracts in the planner? You still owe those deliveries in EVE.";
   if (!window.confirm(question)) return;
   const result = await withBusy(
-    canEndSafely ? "Ending execution session…" : "Resetting execution session…",
-    "The snapshot remains available for a new plan. The saved execution and proposal will be cleared.",
+    canEndSafely ? "Ending trip…" : "Forgetting trip…",
+    "Keeping your last scan.",
     () => mutate("/api/execution/reset", {}),
   );
   if (!result) return;
   setTrip(null, null);
-  if (canEndSafely) {
-    showNotice("success", "Execution ended.", "Planning is unlocked. Scan fresh market data or solve again from the current snapshot.");
-  } else {
-    showNotice("warning", "Live session reset.", "The optimizer no longer treats previously recorded commitments as mandatory. Verify your in-game contracts before solving again.");
-  }
+  if (!canEndSafely) showNotice("warning", "Tracking stopped.", "Check your accepted jobs in EVE.");
+}
+
+// Trip edits invalidate the displayed proposal. A flight already in progress keeps its rules.
+function clearPreview() {
+  if (state.execution) return;
+  if (state.plan) setTrip(null, null);
+  renderRank(null);
 }
 
 function wireEvents() {
+  $("#planner-form").addEventListener("input", clearPreview);
+  $("#planner-form").addEventListener("click", event => {
+    if (event.target instanceof Element && event.target.closest("#reset-defaults, .selection-chip button")) {
+      clearPreview();
+    }
+  }, true);
+  $("#guide-button").addEventListener("click", () => $("#guide").showModal());
+  $("#dismiss").addEventListener("click", () => $("#notice").classList.add("hidden"));
+  $("#close-rank").addEventListener("click", () => renderRank(null));
   $("#cancel-job").addEventListener("click", cancelJob);
   $("#extend-horizon").addEventListener("click", extendHorizon);
   $("#scan-button").addEventListener("click", scan);
@@ -368,16 +302,11 @@ function wireEvents() {
   $("#start-execution").addEventListener("click", startExecution);
   $("#replan-button").addEventListener("click", replan);
   $("#reset-execution").addEventListener("click", resetExecution);
-  $("#resume-execution").addEventListener("click", () => {
-    $("#execution-card").scrollIntoView({ behavior: "smooth", block: "start" });
-  });
-  $("#end-execution-banner").addEventListener("click", resetExecution);
   document.addEventListener("click", (event) => {
     if (!(event.target instanceof Element)) return;
     const button = event.target.closest("button.row-action");
     if (!(button instanceof HTMLButtonElement) || button.disabled) return;
-    if (button.dataset.contractId) recordAction(button.dataset.action, button.dataset.contractId);
-    else if (button.dataset.systemId) recordRouteSystem(button.dataset.systemId, button.dataset.systemName);
+    recordStop(button);
   });
 }
 

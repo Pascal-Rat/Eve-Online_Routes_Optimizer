@@ -289,6 +289,7 @@ export interface RouteStepPayload {
   jump_path_systems?: Array<PathSystem>;
   title?: string;
   reward_isk?: string;
+  collateral_isk?: string;
   volume_m3?: string;
   mandatory?: boolean;
 }

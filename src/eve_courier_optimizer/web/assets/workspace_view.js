@@ -1,152 +1,103 @@
 import { $, fmtNumber, fmtISK, fmtDuration } from "./display.js";
-import { renderProof, renderRoute, renderCommitments } from "./route_view.js";
+import { renderRoute } from "./route_view.js";
 
 /** @typedef {import('./contracts').PlanPayload} Plan */
 /** @typedef {import('./contracts').ExecutionPayload} Execution */
 /** @typedef {import('./contracts').SnapshotSummary} Snapshot */
 
-/** @param {string} stage */
-export function setWorkflow(stage) {
-  const order = ["scan", "rank", "solve", "run"];
-  const current = order.indexOf(stage);
-  order.forEach((name, index) => {
-    const node = $(`#step-${name}`);
-    node.classList.toggle("done", index < current);
-    node.classList.toggle("active", index === current);
-  });
-}
-
 /** @param {Snapshot | null} snapshot */
 export function renderSnapshot(snapshot) {
-  if (!snapshot) {
-    $("#snapshot-pill").textContent = "No snapshot";
-    $("#metric-observed").textContent = "--";
-    $("#metric-scope").textContent = "Scan a region to establish scope";
-    return;
-  }
-  const regionNames = snapshot.region_names || [];
-  const names = regionNames.length > 4
-    ? `${regionNames.length} regions`
-    : (regionNames.join(", ") || snapshot.region_ids.join(", "));
-  updateSnapshotAge(snapshot);
+  $("#market").classList.toggle("scanned", !!snapshot);
+  $("#scan-intro").classList.toggle("hidden", !!snapshot);
+  $("#scan-result").classList.toggle("hidden", !snapshot);
+  $("#market-actions").classList.toggle("hidden", !snapshot);
+  $("#scan-button").classList.toggle("primary", !snapshot);
+  $("#scan-button").textContent = snapshot ? "Rescan" : "Scan contracts";
+  if (!snapshot) return;
   $("#metric-observed").textContent = fmtNumber(snapshot.contracts);
-  $("#metric-scope").textContent = `${names} · observed ${new Date(snapshot.fetched_at).toLocaleString()}`;
+  updateSnapshotAge(snapshot);
 }
 
 /** @param {Snapshot | null} snapshot */
 export function updateSnapshotAge(snapshot) {
   if (!snapshot) return;
-  const fetchedAt = Date.parse(snapshot.fetched_at);
-  const ageSeconds = Number.isFinite(fetchedAt)
-    ? Math.max(0, (Date.now() - fetchedAt) / 1000)
-    : snapshot.age_seconds;
-  $("#snapshot-pill").textContent = `${fmtNumber(snapshot.contracts)} couriers · ${fmtDuration(ageSeconds)} old`;
+  const age = Math.max(0, (Date.now() - Date.parse(snapshot.fetched_at)) / 1000);
+  const scope = snapshot.region_names.length === 1 ? snapshot.region_names[0] : `${snapshot.region_ids.length} regions`;
+  const when = age < 60 ? "just now" : age < 3600 ? `${Math.floor(age / 60)} min ago` : new Date(snapshot.fetched_at).toLocaleString();
+  $("#metric-scope").textContent = `${scope} · scanned ${when}`;
 }
 
-/** @param {Plan | null} plan */
-function renderPlanSummary(plan) {
-  if (!plan) {
-    $("#metric-reward").textContent = "--";
-    $("#metric-selected").textContent = "No route solved yet";
-    $("#metric-duration").textContent = "--";
-    $("#metric-route").textContent = "Modelled from your timing inputs";
-    return;
-  }
-  $("#metric-reward").textContent = fmtISK(plan.summary.total_reward_isk);
-  const selected = plan.summary.selected_contract_ids?.length || 0;
-  $("#metric-selected").textContent = `${selected} optional contract${selected === 1 ? "" : "s"} selected`;
-  $("#metric-duration").textContent = fmtDuration(plan.summary.finish_seconds);
-  const contractEvents = plan.route?.length || 0;
-  const travelLegs = plan.travel_legs?.length || 0;
-  $("#metric-route").textContent = `${contractEvents} contract events · ${travelLegs} travel legs`;
+/** @param {Plan} plan @param {boolean} hasStops */
+function renderSummary(plan, hasStops) {
+  const { summary, certificate: cert, scope, travel_legs: legs } = plan;
+  const valid = cert.feasibility_verified;
+  const optimal = cert.status === "proven_optimal";
+  const limited = !cert.scope_untruncated;
+  const badge = $("#proof-badge");
+  badge.className = optimal && !limited ? "verified" : "caution";
+  const labels = {
+    proven_optimal: "Best reward",
+    feasible_not_proven: "Higher reward possible",
+    proven_infeasible: "No route fits",
+    unknown: "Search unfinished",
+  };
+  badge.textContent = labels[cert.status] + (limited ? " · limited jobs" : "");
+  const count = new Set(plan.route.map(step => step.contract_id)).size;
+  $("#route-title").textContent = count ? `Route · ${count} contract${count === 1 ? "" : "s"}` : "Route";
+  $("#totals").classList.toggle("hidden", !valid);
+  const duration = summary.finish_seconds;
+  $("#metric-reward").textContent = fmtISK(summary.total_reward_isk);
+  $("#metric-reward").title = fmtISK(summary.total_reward_isk, false);
+  $("#metric-rate").textContent = duration ? fmtISK(Number(summary.total_reward_isk) * 3600 / duration) : "—";
+  $("#metric-duration").textContent = fmtDuration(duration);
+  $("#metric-jumps").textContent = fmtNumber(legs.reduce((n, leg) => n + (leg.jump_count ?? 0), 0));
+
+  const reason = {
+    proven_optimal: "No combination of the jobs checked pays more under these settings.",
+    feasible_not_proven: "This route fits your settings. More search time may find a better haul.",
+    proven_infeasible: "The required stops or accepted jobs cannot all fit. Check flight time and deadlines.",
+    unknown: "No route was verified. Try a longer search.",
+  }[cert.status];
+  $("#proof-claim").textContent = reason + (limited ? " The job limit excluded some contracts." : "");
+  $("#proof-numbers").textContent = [
+    `${scope.eligible_contracts} eligible jobs`,
+    cert.best_bound_isk === null ? "" : `Reward ceiling ${fmtISK(cert.best_bound_isk, false)}`,
+    `${cert.wall_time_seconds.toFixed(2)} s search`,
+  ].filter(Boolean).join(" · ");
+  $("#route-empty").classList.toggle("hidden", valid && hasStops);
+  $("#route-empty").textContent = valid ? "No jobs selected. Try more flight time or different regions." : reason;
+  $("#route-wrap").classList.toggle("hidden", !hasStops);
 }
 
-/** @param {Execution | null} execution */
-function renderExecutionLock(execution) {
-  const banner = $("#execution-lock-banner");
-  const topPill = $("#execution-top-pill");
-  const endButton = $("#end-execution-banner");
-  if (!execution) {
-    banner.classList.add("hidden");
-    topPill.classList.add("hidden");
-    endButton.classList.add("hidden");
-    return;
-  }
-
-  const activeCount = Number(execution.active_count || 0);
-  const safeToEnd = Boolean(execution.can_end_safely);
-  const currentSystem = execution.current_system_name || execution.current_system_id || "unknown system";
-  const deadline = execution.session_deadline ? new Date(execution.session_deadline) : null;
-  const expired = deadline instanceof Date && Number.isFinite(deadline.getTime()) && deadline.getTime() < Date.now();
-
-  banner.classList.remove("hidden");
-  topPill.classList.remove("hidden");
-  endButton.classList.toggle("hidden", !safeToEnd);
-  $("#execution-top-pill-text").textContent = safeToEnd
-    ? "Execution open · safe to end"
-    : `Live route · ${activeCount} committed`;
-
-  if (safeToEnd) {
-    $("#execution-lock-title").textContent = "The previous execution session is still open";
-    $("#execution-lock-detail").textContent = "No accepted courier commitments remain. End execution to unlock a fresh Scan, Rank and Solve, or resume the route if you still need its waypoints.";
-  } else if (expired) {
-    $("#execution-lock-title").textContent = "The saved route is past its planning horizon";
-    $("#execution-lock-detail").textContent = `${activeCount} accepted courier commitment${activeCount === 1 ? " is" : "s are"} still protected at ${currentSystem}. The optimizer will not forget them automatically; record real progress or deliberately reset the live session.`;
-  } else {
-    $("#execution-lock-title").textContent = "A courier route is still in progress";
-    $("#execution-lock-detail").textContent = `${activeCount} accepted courier commitment${activeCount === 1 ? " is" : "s are"} protected at ${currentSystem}. Scan, Rank and Solve stay locked so a restart cannot silently discard them; use Refresh market & replan for new opportunities.`;
-  }
+/** @param {Execution} execution */
+function renderFlight(execution) {
+  $("#exec-system").textContent = execution.current_system_name || String(execution.current_system_id);
+  $("#exec-active").textContent = fmtNumber(execution.active_count);
+  $("#exec-cargo").textContent = `${fmtNumber(execution.cargo_in_use_m3, 3)} m³`;
+  $("#exec-collateral").textContent = fmtISK(execution.collateral_locked_isk);
+  $("#exec-until").textContent = new Date(execution.session_deadline).toLocaleString();
+  $("#execution-guidance").textContent = execution.horizon_expired
+    ? "Flight time has ended. Add time to replan. Delivery deadlines stay fixed."
+    : "Record each stop after you complete it in EVE.";
+  $("#reset-execution").textContent = execution.can_end_safely ? "End trip" : "Forget trip";
+  $("#reset-execution").classList.toggle("danger", !execution.can_end_safely);
 }
 
-/** @param {Plan | null} plan @param {Execution | null} execution @param {boolean} pendingArm */
-export function renderTrip(plan, execution, pendingArm) {
-  renderPlanSummary(plan);
-  renderProof(plan);
-  renderRoute(plan, execution, pendingArm);
-  renderCommitments(execution);
-  const card = $("#execution-card");
-  const commit = $("#commit-box");
-  const liveTools = $("#live-tools");
-  card.classList.toggle("hidden", !execution && !plan);
-  if (!execution) {
-    $("#execution-state-pill").textContent = "Plan ready";
-    $("#exec-system").textContent = "--";
-    $("#exec-active").textContent = "0";
-    $("#exec-cargo").textContent = "0 m³";
-    $("#exec-collateral").textContent = "0 ISK";
-    commit.classList.toggle("hidden", !plan);
-    liveTools.classList.add("hidden");
-  } else {
-    commit.classList.toggle("hidden", !pendingArm);
-    liveTools.classList.remove("hidden");
-    $("#execution-state-pill").textContent = pendingArm
-      ? "Replan review"
-      : execution.can_end_safely
-        ? "No accepted commitments"
-        : "Execution active";
-    $("#exec-system").textContent = execution.current_system_name || String(execution.current_system_id);
-    $("#exec-active").textContent = fmtNumber(execution.active_count);
-    $("#exec-cargo").textContent = `${fmtNumber(execution.cargo_in_use_m3, 3)} m³`;
-    $("#exec-collateral").textContent = fmtISK(execution.collateral_locked_isk);
-    const guidance = $("#execution-guidance");
-    const resetButton = $("#reset-execution");
-    if (pendingArm) {
-      guidance.textContent = "This revised route and avoidance policy are a proposal until you apply them. Existing accepted commitments remain live and can still be recorded. If a proposed new contract is unavailable, refresh and replan again instead of arming it.";
-    } else if (execution.can_end_safely) {
-      guidance.textContent = "No accepted courier commitments remain. You may keep following or replanning this trip, or end execution to unlock a completely new scan and plan.";
-    } else {
-      guidance.textContent = "Accepted courier commitments are protected during replanning and cannot be silently dropped. Record real pickups and deliveries as they happen.";
-    }
-    if (execution.can_end_safely) {
-      resetButton.textContent = "End execution & start new plan";
-      resetButton.classList.remove("danger");
-    } else {
-      resetButton.textContent = "Reset live session (advanced)";
-      resetButton.classList.add("danger");
-    }
+/** @param {Plan | null} plan @param {Execution | null} execution @param {boolean} canArm */
+export function renderTrip(plan, execution, canArm) {
+  const flying = !!execution;
+  $("#live-tools").classList.toggle("hidden", !flying);
+  for (const selector of ["#market", "#trip-settings", "#flight-timing"]) {
+    $(selector).classList.toggle("hidden", flying);
   }
-  renderExecutionLock(execution);
-  $("#start-execution").textContent = execution ? "Apply revised plan to execution" : "Arm this plan for execution";
-  const locked = (plan?.model?.collateral_mode || execution?.collateral_mode) === "locked";
+  $(".advanced summary").textContent = flying ? "Search settings" : "Timing & limits";
+  if (execution) renderFlight(execution);
+  $("#route-card").classList.toggle("hidden", !plan);
+  const hasStops = renderRoute(plan, execution, flying && canArm);
+  if (plan) renderSummary(plan, hasStops);
+  $("#commit-box").classList.toggle("hidden", !canArm || !hasStops);
+
+  const locked = plan?.model.collateral_mode === "locked" && plan.summary.selected_contract_ids.length > 0;
   $("#locked-confirm-row").classList.toggle("hidden", !locked);
+  $("#start-execution").textContent = flying ? "Apply new route" : "Start trip";
 }

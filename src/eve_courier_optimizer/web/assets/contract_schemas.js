@@ -1425,6 +1425,9 @@ export const schemas = {
       "collateral_after_units": {
         "type": "integer"
       },
+      "collateral_isk": {
+        "type": "string"
+      },
       "completion_seconds": {
         "type": "integer"
       },

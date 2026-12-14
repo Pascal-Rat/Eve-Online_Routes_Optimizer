@@ -30,10 +30,10 @@ function sameSelection(left, right) {
   return String(left.name).toLocaleLowerCase() === String(right.name).toLocaleLowerCase();
 }
 
-/** @param {Selection} item @param {() => void} onRemove @param {string} [extraClass] */
-function selectionChip(item, onRemove, extraClass = "") {
+/** @param {Selection} item @param {() => void} onRemove */
+function selectionChip(item, onRemove) {
   const chip = document.createElement("span");
-  chip.className = `selection-chip${extraClass ? ` ${extraClass}` : ""}`;
+  chip.className = "selection-chip";
   const name = document.createElement("span");
   name.textContent = item.name;
   const remove = document.createElement("button");
@@ -133,7 +133,7 @@ export class PlanningForm {
       : String(model.max_simultaneous_contracts);
 
     const allowedBands = new Set(model.allowed_security_bands || []);
-    inputs('.security-option input[name="security-band"]').forEach((input) => {
+    inputs('input[name="security-band"]').forEach((input) => {
       input.checked = allowedBands.has(input.value);
     });
     this.avoidedSystems = (model.avoided_systems || []).map((system) => ({
@@ -159,7 +159,7 @@ export class PlanningForm {
     const threatEnabled = threatCategories.size > 0;
     $("#gank-awareness").checked = threatEnabled;
     inputs('input[name="threat-category"]').forEach((input) => {
-      input.checked = threatCategories.has(input.value);
+      input.checked = threatEnabled ? threatCategories.has(input.value) : input.value !== "any_gate_pvp";
     });
     $("#gank-settings").classList.toggle("hidden", !threatEnabled);
     if (model.threat_min_events !== null && model.threat_min_events !== undefined) {
@@ -176,6 +176,7 @@ export class PlanningForm {
       $("#service-seconds").value = String(model.service_seconds);
     }
 
+    this.renderRegionPicker();
     this.renderAvoidPicker();
     this.renderRequiredPicker();
     this.updateRouteShapeControls();
@@ -184,59 +185,37 @@ export class PlanningForm {
   }
 
   renderRegionPicker() {
-    const chips = $("#region-chips");
-    chips.replaceChildren();
-    const preset = this.regionScope !== "selected";
-    const labels = {
-      security: "Security-compatible regions",
-      empire: "NPC Empire space",
-      all: "All SDE regions",
+    const custom = this.regionScope === "selected";
+    $("#region-field").classList.toggle("hidden", !custom);
+    $("#region-search").disabled = !custom;
+    const presets = {
+      security: $("#security-regions"),
+      empire: $("#empire-regions"),
+      all: $("#all-regions"),
+      selected: $("#custom-regions"),
     };
-    if (this.regionScope !== "selected") {
-      chips.append(selectionChip({ name: labels[this.regionScope] }, () => this.setRegionScope("selected"), "all"));
-    } else {
-      this.selectedRegions.forEach((item) => {
-        chips.append(selectionChip(item, () => {
-          this.selectedRegions = this.selectedRegions.filter((candidate) => !sameSelection(candidate, item));
-          this.renderRegionPicker();
-        }));
-      });
+    for (const [scope, button] of Object.entries(presets)) {
+      button.setAttribute("aria-pressed", String(this.regionScope === scope));
     }
-    $("#region-search").disabled = preset;
-    $("#clear-regions").disabled = !preset && this.selectedRegions.length === 0;
-    $("#security-regions").disabled = this.regionScope === "security";
-    $("#empire-regions").disabled = this.regionScope === "empire";
-    $("#all-regions").disabled = this.regionScope === "all";
-    if (this.regionScope === "all") {
-      $("#region-scope-help").textContent = "Every SDE region is in contract scope; this is the broadest and slowest preset.";
-    } else if (this.regionScope === "security") {
-      const bands = inputs('input[name="security-band"]:checked').map((input) => input.value).join(" + ");
-      $("#region-scope-help").textContent = `Only regions containing ${bands || "selected"} systems are scanned; mixed-security regions are kept, so this does not drop an eligible pickup region.`;
-    } else if (this.regionScope === "empire") {
-      $("#region-scope-help").textContent = "SDE faction-owned high/low Empire regions only; player-sovereign and NPC nullsec are excluded.";
-    } else {
-      $("#region-scope-help").textContent = `${this.selectedRegions.length} region${this.selectedRegions.length === 1 ? "" : "s"} selected exactly.`;
-    }
+    $("#region-chips").replaceChildren(...this.selectedRegions.map((item) => selectionChip(item, () => {
+      this.selectedRegions = this.selectedRegions.filter((candidate) => !sameSelection(candidate, item));
+      this.renderRegionPicker();
+    })));
+    $("#region-scope-help").textContent = {
+      security: "Scan regions that contain your allowed space.",
+      empire: "Scan NPC Empire regions within your security limits.",
+      all: "Scan every region. This can take longer.",
+      selected: "",
+    }[this.regionScope];
   }
 
-  /** @param {RegionScope} scope */
-  setRegionScope(scope) {
-    this.regionScope = scope;
-    this.renderRegionPicker();
-    if (scope === "all") {
-      showNotice(
-        "warning",
-        "All-region scope selected.",
-        "The next contract scan covers every SDE region with bounded concurrency. Gate intel is scoped to systems your current security/time settings can reach.",
-      );
-    } else if (scope === "security") {
-      showNotice("info", "Security-compatible scope selected.", "Mixed regions are retained; regions containing no allowed-security system are skipped before ESI acquisition.");
-    } else if (scope === "empire") {
-      showNotice("info", "NPC Empire scope selected.", "The SDE faction owner and high/low security metadata define this preset; player-sovereign and NPC nullsec regions are excluded.");
-    }
+  updateFilterCount() {
+    const count = this.avoidedSystems.length + this.requiredSystems.length + Number($("#gank-awareness").checked);
+    $("#filter-count").textContent = count ? String(count) : "";
   }
 
   renderAvoidPicker() {
+    this.updateFilterCount();
     const chips = $("#avoid-chips");
     chips.replaceChildren(...this.avoidedSystems.map((item) => selectionChip(item, () => {
       this.avoidedSystems = this.avoidedSystems.filter((candidate) => !sameSelection(candidate, item));
@@ -245,6 +224,7 @@ export class PlanningForm {
   }
 
   renderRequiredPicker() {
+    this.updateFilterCount();
     const chips = $("#required-chips");
     chips.replaceChildren(...this.requiredSystems.map((item) => selectionChip(item, () => {
       this.requiredSystems = this.requiredSystems.filter(
@@ -257,14 +237,14 @@ export class PlanningForm {
   updateRouteShapeControls() {
     const loop = $("#return-to-start").checked;
     $("#finish-system").disabled = loop;
-    $("#finish-system-help").textContent = loop
-      ? "Loop enabled: the route must finish back at its start."
-      : "Leave blank for an open route, or choose the system where the trip must finish.";
+    $("#finish-system-field").classList.toggle("hidden", loop);
+    $("#rolling-warning").classList.toggle("hidden", $("#collateral-mode").value !== "rolling");
   }
 
   updateCollateralPreview() {
     const raw = $("#collateral-isk").value.replaceAll(",", "").replaceAll("_", "").trim();
     const match = raw.match(/^([+]?(?:\d+(?:\.\d*)?|\.\d+))\s*([kmb]?)\s*(?:isk)?$/i);
+    $("#collateral-preview").classList.toggle("hidden", Boolean(match && !match[2]));
     if (!match) {
       $("#collateral-preview").textContent = "Use a number or shorthand such as 750M or 1.5B.";
       return;
@@ -275,7 +255,7 @@ export class PlanningForm {
     const multipliers = { isk: 1, k: 1e3, m: 1e6, b: 1e9 };
     const amount = Number(match[1]) * multipliers[unit];
     $("#collateral-preview").textContent = Number.isFinite(amount)
-      ? `= ${fmtISK(amount)} · a typed suffix overrides the unit menu`
+      ? `Using ${fmtISK(amount)} from your entry`
       : "Collateral is too large to preview.";
   }
 
@@ -283,17 +263,17 @@ export class PlanningForm {
     const node = $("#risk-data-status");
     node.classList.remove("ready", "unavailable");
     if (!this.snapshot) {
-      node.textContent = "Enable this option, then scan to capture zKill evidence.";
+      node.textContent = "Scan to check recent reports. Coverage can be incomplete.";
       return;
     }
     if (!this.snapshot.threat_intel_fetched_at) {
       node.classList.add("unavailable");
-      node.textContent = "No zKill gate intel in this snapshot. Scan again while this option is enabled.";
+      node.textContent = "Rescan to include gate reports.";
       return;
     }
     const incomplete = this.snapshot.threat_incomplete_region_ids?.length || 0;
     node.classList.add(incomplete ? "unavailable" : "ready");
-    node.textContent = `${fmtNumber(this.snapshot.gate_threat_events)} gate events from ${fmtNumber(this.snapshot.threat_killmails_seen)} killmails · ${fmtNumber(this.snapshot.threat_coverage_region_ids?.length || 0)} regions covered${incomplete ? ` · ${incomplete} incomplete` : ""} · ${new Date(this.snapshot.threat_intel_fetched_at).toLocaleString()}`;
+    node.textContent = `${fmtNumber(this.snapshot.gate_threat_events)} gate reports${incomplete ? " · partial coverage" : ""}`;
   }
 
   wireSuggestions() {
@@ -384,21 +364,23 @@ export class PlanningForm {
       this.updateRouteShapeControls();
       this.updateCollateralPreview();
       this.updateRiskStatus();
-      showNotice("info", "Defaults restored.", "Your saved snapshot and execution state were not changed.");
+      showNotice("info", "Defaults restored.", "Your last scan is unchanged.");
     });
-    $("#security-regions").addEventListener("click", () => this.setRegionScope("security"));
-    $("#empire-regions").addEventListener("click", () => this.setRegionScope("empire"));
-    $("#all-regions").addEventListener("click", () => this.setRegionScope("all"));
-    $("#clear-regions").addEventListener("click", () => {
-      this.regionScope = "selected";
-      this.selectedRegions = [];
+    /** @param {RegionScope} scope */
+    const choose = (scope) => {
+      this.regionScope = scope;
       this.renderRegionPicker();
-    });
+      if (scope === "selected") $("#region-search").focus();
+    };
+    $("#security-regions").addEventListener("click", () => choose("security"));
+    $("#empire-regions").addEventListener("click", () => choose("empire"));
+    $("#all-regions").addEventListener("click", () => choose("all"));
+    $("#custom-regions").addEventListener("click", () => choose("selected"));
     inputs('input[name="security-band"]').forEach((input) => {
       input.addEventListener("change", () => {
         if (!inputs('input[name="security-band"]:checked').length) {
           input.checked = true;
-          showNotice("warning", "One security band is required.", "High, low and null can be combined freely, but the allowed set cannot be empty.");
+          showNotice("warning", "One security band is required.", "Select another band first.");
         }
         if (this.regionScope === "security") this.renderRegionPicker();
       });
@@ -407,24 +389,23 @@ export class PlanningForm {
       const enabled = $("#gank-awareness").checked;
       $("#gank-settings").classList.toggle("hidden", !enabled);
       this.updateRiskStatus();
-      if (enabled && !this.snapshot?.threat_intel_fetched_at) {
-        showNotice("info", "Gate intel snapshot needed.", "The next scan will collect cached, rate-spaced zKill killmails for every route-reachable threat region.");
-      }
+      this.updateFilterCount();
     });
     inputs('input[name="threat-category"]').forEach((input) => {
       input.addEventListener("change", () => {
         if ($("#gank-awareness").checked && !inputs('input[name="threat-category"]:checked').length) {
           input.checked = true;
-          showNotice("warning", "One threat category is required.", "Choose the gate evidence that should create hard system avoids.");
+          showNotice("warning", "One threat category is required.", "Select another category first.");
         }
       });
     });
     $("#collateral-isk").addEventListener("input", () => this.updateCollateralPreview());
     $("#collateral-unit").addEventListener("change", () => this.updateCollateralPreview());
+    $("#collateral-mode").addEventListener("change", () => this.updateRouteShapeControls());
     $("#return-to-start").addEventListener("change", () => this.updateRouteShapeControls());
     $("#max-candidates").addEventListener("input", () => {
       if ($("#max-candidates").value.trim()) {
-        showNotice("warning", "Candidate cap enabled.", "This speeds difficult cases but prevents a global-optimality claim over all otherwise eligible contracts.");
+        showNotice("warning", "Candidate cap enabled.", "Some jobs may be skipped, including a better combination.");
       }
     });
     $("#planner-form").addEventListener("submit", (event) => event.preventDefault());
