@@ -70,3 +70,17 @@ def test_rolling_replan_requires_apply_before_using_the_refreshed_policy(
     assert app.trip is not None
     assert not app.trip.security.threat_avoided_system_ids
     assert app.trip.active_shipments[0].picked
+
+
+def test_new_solve_requires_its_own_locked_acceptance(page: Page, web_session: WebSession) -> None:
+    app = web_session.app
+    app.scan({"regions": [10]})
+    app.solve(planning_payload())
+    page.goto(web_session.url)
+    confirm = page.locator("#locked-confirm")
+    confirm.check()
+    page.locator("#solve-button").click()
+    expect(confirm).not_to_be_checked(timeout=15000)
+    page.locator("#start-execution").click()
+    expect(page.locator("#notice")).to_contain_text("Acceptance confirmation required")
+    assert app.trip is None

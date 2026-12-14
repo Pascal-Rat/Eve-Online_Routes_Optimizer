@@ -24,7 +24,7 @@ from eve_courier_optimizer.domain import (
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
 from eve_courier_optimizer.optimization.models.pickup_delivery import PickupDeliveryModel
 from eve_courier_optimizer.optimization.models.system_tour import SystemTourModel
-from eve_courier_optimizer.optimization.search.route_insertion import construct_incumbent, repair
+from eve_courier_optimizer.optimization.search.route_insertion import RouteBuilder
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from eve_courier_optimizer.verification.exhaustive_optimum import solve_exhaustively
@@ -155,7 +155,7 @@ def test_insertion_uses_shared_haul_and_respects_capacity(
         tiny_graph,
         replace(constraints(now, horizon=50), max_simultaneous_contracts=parcel_limit),
     )
-    incumbent = construct_incumbent(problem, tiny_graph)
+    incumbent = RouteBuilder(problem, tiny_graph).construct()
     assert incumbent is not None
     assert incumbent.simulation.report.valid and incumbent.quality[0] == expected_reward
 
@@ -174,7 +174,7 @@ def test_complete_hints_are_feasible_with_waypoints_and_resources(
             max_simultaneous_contracts=1,
         ),
     )
-    incumbent = construct_incumbent(problem, tiny_graph)
+    incumbent = RouteBuilder(problem, tiny_graph).construct()
     assert incumbent is not None and incumbent.simulation.report.valid
     route = PickupDeliveryModel(problem)
     route.install_incumbent(incumbent)
@@ -244,7 +244,7 @@ def test_duration_search_cannot_replace_a_faster_verified_incumbent(
         tiny_graph,
         constraints(now, horizon=100, collateral=200),
     )
-    incumbent = construct_incumbent(problem, tiny_graph)
+    incumbent = RouteBuilder(problem, tiny_graph).construct()
     assert incumbent is not None and incumbent.simulation.finish_seconds == 44
     sequential = tuple(
         PlannedAction(action, cid)
@@ -286,11 +286,12 @@ def test_reconstruction_replaces_blocking_choice_and_preserves_waypoints(
     )
     seed = VerifiedRoute.verify(problem, tiny_graph, visits, (1,))
     assert seed.quality[0] == 600
-    improved = repair(problem, tiny_graph, seed, (2, 3), ceiling=1000, seed=1, deadline=math.inf)
+    builder = RouteBuilder(problem, tiny_graph)
+    improved = builder.repair(seed, (2, 3), ceiling=1000, seed=1, deadline=math.inf)
     assert improved and improved.quality[0] == 1000
     assert improved.selected_contract_ids == (2, 3)
     assert PlannedWaypoint(2) in improved.simulation.visits
-    assert repair(problem, tiny_graph, improved, (1,), ceiling=1100, seed=1, deadline=0) == improved
+    assert builder.repair(improved, (1,), ceiling=1100, seed=1, deadline=0) == improved
 
 
 @pytest.mark.parametrize("picked", [False, True])
@@ -313,7 +314,7 @@ def test_initial_route_honours_active_load_and_reuses_only_released_funds(
         ),
         active_shipments=(shipment,),
     )
-    route = construct_incumbent(p, tiny_graph)
+    route = RouteBuilder(p, tiny_graph).construct()
     assert route is not None and route.simulation.report.valid
     assert route.selected_contract_ids == ((2,) if mode == CollateralMode.ROLLING else ())
     expected = [] if picked else [PlannedAction(ActionKind.PICKUP, 1)]

@@ -62,8 +62,8 @@ def test_terminal_windows_include_delivery_and_preserve_exact_fit(
         constraints(now, horizon=42),
     )
     model = PickupDeliveryModel(problem)
-    assert model.latest_arrivals[model.catalog.optional_pickups[1]] == 10
-    assert model.latest_arrivals[model.catalog.optional_deliveries[1]] == 21
+    assert model.latest_arrivals[model.catalog.pickups[1]] == 10
+    assert model.latest_arrivals[model.catalog.deliveries[1]] == 21
     solver = cp_model.CpSolver()
     solver.parameters.num_search_workers = 1
     assert solver.solve(model.model) == cp_model.OPTIMAL

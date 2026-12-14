@@ -8,7 +8,7 @@ import time
 from ortools.sat.python import cp_model
 
 from eve_courier_optimizer.domain import ActionKind, CollateralMode, PlannedAction
-from eve_courier_optimizer.optimization.models.selection_bounds import (
+from eve_courier_optimizer.optimization.models.reward import (
     RewardBoundRecorder,
     integer_upper_bound,
 )
@@ -39,19 +39,14 @@ def solve_batches(
         or problem.active_shipments
         or c.required_system_ids
         or c.collateral_mode is not CollateralMode.LOCKED
-        or any(i.days_to_complete * 86_400 < c.horizon_seconds for i in items)
+        or any(i.delivery_window_seconds < c.horizon_seconds for i in items)
     ):
         return None
     origin, destination = next(iter(lanes))
     if origin == destination:
         return None
 
-    def travel(source: int, target: int | None) -> int | None:
-        if target is None:
-            return 0
-        jumps = problem.jump_matrix.get((source, target))
-        return None if jumps is None else jumps * c.travel.seconds_per_jump
-
+    travel = problem.travel_seconds
     approach = travel(c.start_system_id, origin)
     outward = travel(origin, destination)
     back = travel(destination, origin)

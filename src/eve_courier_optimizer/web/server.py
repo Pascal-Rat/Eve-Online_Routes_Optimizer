@@ -39,6 +39,8 @@ def asset(name: str) -> tuple[bytes, str]:
         "index.html",
         "styles.css",
         "app.js",
+        "jobs.js",
+        "workspace_view.js",
         "api.js",
         "contract_schemas.js",
         "contract_validation.js",

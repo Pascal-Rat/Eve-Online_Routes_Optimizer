@@ -7,15 +7,21 @@ from dataclasses import dataclass
 from ortools.sat.python import cp_model
 
 from eve_courier_optimizer.domain import CollateralMode
-from eve_courier_optimizer.optimization.models.selection_bounds import (
+from eve_courier_optimizer.optimization.models.capacity import (
     ResourceCrossings,
-    RewardBoundRecorder,
-    SelectionCuts,
+    add_locked_collateral,
     add_resource_crossing_bounds,
     add_resource_work_bounds,
+)
+from eve_courier_optimizer.optimization.models.reward import (
+    RewardBoundRecorder,
+    integer_upper_bound,
+    reward_variable,
+)
+from eve_courier_optimizer.optimization.models.selection_bounds import (
+    SelectionCuts,
     add_selection_cuts,
     build_selection_cuts,
-    integer_upper_bound,
 )
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.verification.route_replay import VerifiedRoute
@@ -55,7 +61,6 @@ class SystemTourModel:
     def __init__(
         self, problem: RouteProblem, *, selection_cuts: SelectionCuts | None = None
     ) -> None:
-        self.problem = problem
         """Build the endpoint-system route relaxation while retaining its selection literals.
 
         Every exact route maps here by shortcutting repeated endpoint visits through the metric
@@ -64,8 +69,10 @@ class SystemTourModel:
         makes the optimum a valid reward ceiling for the exact courier problem.
         """
 
+        self.problem = problem
         constraints = problem.constraints
-        candidate_system_ids, mandatory_system_ids = _collect_relaxation_system_ids(problem)
+        mandatory_system_ids = constraints.mandatory_system_ids(problem.active_shipments)
+        candidate_system_ids = mandatory_system_ids | problem.endpoint_system_ids
         start_system_id = constraints.start_system_id
         terminal_system_id = constraints.terminal_system_id
         intermediate_system_ids = tuple(
@@ -170,31 +177,10 @@ class SystemTourModel:
         model.add(sum(travel_time_terms) + service_time_seconds <= constraints.horizon_seconds)
 
         if constraints.collateral_mode is CollateralMode.LOCKED:
-            model.add(
-                problem.initial_collateral_units
-                + sum(
-                    contract.collateral_units * contract_is_selected[contract.contract_id]
-                    for contract in problem.contracts
-                )
-                <= constraints.collateral_budget_units
-            )
+            add_locked_collateral(model, problem, contract_is_selected)
 
-        committed_reward_units = problem.committed_reward_units
-        maximum_reward_units = committed_reward_units + sum(
-            contract.reward_units for contract in problem.contracts
-        )
-        total_reward_units = model.new_int_var(
-            committed_reward_units,
-            maximum_reward_units,
-            "relax_total_reward",
-        )
-        model.add(
-            total_reward_units
-            == committed_reward_units
-            + sum(
-                contract.reward_units * contract_is_selected[contract.contract_id]
-                for contract in problem.contracts
-            )
+        total_reward_units = reward_variable(
+            model, problem, contract_is_selected, name="relax_total_reward"
         )
         add_resource_work_bounds(model, problem, contract_is_selected)
         self.resource_crossings = add_resource_crossing_bounds(model, problem, contract_is_selected)
@@ -307,27 +293,3 @@ class SystemTourModel:
             routed_systems=self.routed_systems,
             selected_contract_ids=selected_contract_ids,
         )
-
-
-def _collect_relaxation_system_ids(
-    problem: RouteProblem,
-) -> tuple[set[int], set[int]]:
-    """Return all endpoint systems and the subset that a real route must visit."""
-
-    constraints = problem.constraints
-    candidate_system_ids = set(constraints.required_system_ids)
-    mandatory_system_ids = set(constraints.required_system_ids)
-    for contract in problem.contracts:
-        candidate_system_ids.add(contract.origin_system_id)
-        candidate_system_ids.add(contract.destination_system_id)
-    for shipment in problem.active_shipments:
-        if not shipment.picked:
-            candidate_system_ids.add(shipment.contract.origin_system_id)
-            mandatory_system_ids.add(shipment.contract.origin_system_id)
-        candidate_system_ids.add(shipment.contract.destination_system_id)
-        mandatory_system_ids.add(shipment.contract.destination_system_id)
-    candidate_system_ids.add(constraints.start_system_id)
-    if constraints.terminal_system_id is not None:
-        candidate_system_ids.add(constraints.terminal_system_id)
-        mandatory_system_ids.add(constraints.terminal_system_id)
-    return candidate_system_ids, mandatory_system_ids

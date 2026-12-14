@@ -12,7 +12,7 @@ from urllib.request import Request, urlopen
 
 import pytest
 
-import eve_courier_optimizer.cli as cli_module
+import eve_courier_optimizer.cli.commands as cli_module
 import eve_courier_optimizer.web.server as webapp_module
 from eve_courier_optimizer.application.file_lock import WorkspaceConflict
 from eve_courier_optimizer.cli import main
@@ -727,7 +727,8 @@ def test_web_assets_are_packaged_as_external_csp_safe_resources() -> None:
     html = asset("index.html")[0].decode()
     css = asset("styles.css")[0].decode()
     javascript = "\n".join(
-        asset(name)[0].decode() for name in ("app.js", "planner_form.js", "route_view.js")
+        asset(name)[0].decode()
+        for name in ("app.js", "jobs.js", "planner_form.js", "route_view.js", "workspace_view.js")
     )
     assert '<script type="module" src="app.js"></script>' in html
     assert "Optimality is relative" in html

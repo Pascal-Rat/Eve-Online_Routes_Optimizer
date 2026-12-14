@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime
+from typing import TYPE_CHECKING
 
-from eve_courier_optimizer import optimization
 from eve_courier_optimizer.application.courier_trip import CourierTrip
 from eve_courier_optimizer.domain import (
     ActiveShipment,
@@ -22,10 +22,14 @@ from eve_courier_optimizer.eve.zkill import (
     DEFAULT_THREAT_WINDOW_SECONDS,
     ZkillClient,
 )
+from eve_courier_optimizer.routing.candidates import CandidatePool, select_candidates
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.security import reachable_threat_regions
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from eve_courier_optimizer.verification import route_replay
+
+if TYPE_CHECKING:
+    from eve_courier_optimizer.optimization import SolverConfig
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,7 +44,7 @@ class CourierPlanner:
     def __init__(
         self,
         graph: UniverseGraph,
-        esi: EsiClient,
+        esi: EsiClient | None = None,
         zkill: ZkillClient | None = None,
         *,
         progress: Callable[[str], None] | None = None,
@@ -67,7 +71,7 @@ class CourierPlanner:
         # Keep the legacy ESI aggregate available for old policies. Gate-focused zKill collection
         # remains opt-in and is recorded in the same immutable snapshot boundary.
         return contract_scan.scan_public_couriers(
-            self.esi,
+            self.esi if self.esi is not None else EsiClient(),
             self.graph,
             region_ids,
             include_system_kills=True,
@@ -81,6 +85,16 @@ class CourierPlanner:
             clock=self.clock,
         )
 
+    def rank(
+        self,
+        snapshot: ContractSnapshot,
+        constraints: PlanningConstraints,
+        *,
+        max_candidates: int | None = None,
+    ) -> CandidatePool:
+        """Score solo trips without constructing the optimizer's endpoint matrix."""
+        return select_candidates(snapshot, self.graph, constraints, max_candidates=max_candidates)
+
     def solve(
         self,
         snapshot: ContractSnapshot,
@@ -89,7 +103,7 @@ class CourierPlanner:
         active_shipments: tuple[ActiveShipment, ...] = (),
         excluded_contract_ids: frozenset[int] = frozenset(),
         max_candidates: int | None = None,
-        solver_config: optimization.SolverConfig | None = None,
+        solver_config: SolverConfig | None = None,
     ) -> RoutePlan:
         """Prepare and solve a fresh route, returning both the auditable input and result."""
 
@@ -103,7 +117,10 @@ class CourierPlanner:
             excluded_contract_ids=excluded_contract_ids,
             max_candidates=max_candidates,
         )
-        result = optimization.RouteOptimizer(
+        # Scans, rankings and live trip updates never need to load OR-Tools.
+        from eve_courier_optimizer.optimization import RouteOptimizer
+
+        result = RouteOptimizer(
             problem,
             self.graph,
             config=solver_config,
@@ -117,7 +134,7 @@ class CourierPlanner:
         state: CourierTrip,
         *,
         max_candidates: int | None = None,
-        solver_config: optimization.SolverConfig | None = None,
+        solver_config: SolverConfig | None = None,
         at: datetime | None = None,
     ) -> RoutePlan:
         """Solve again from live execution state while preserving accepted commitments."""
@@ -166,14 +183,7 @@ class CourierPlanner:
         )
 
     def _require_trip_systems(self, trip: CourierTrip) -> None:
-        required = {trip.current_system_id, *trip.remaining_required_system_ids}
-        if trip.terminal_system_id is not None:
-            required.add(trip.terminal_system_id)
-        for shipment in trip.active_shipments:
-            required.add(shipment.contract.destination_system_id)
-            if not shipment.picked:
-                required.add(shipment.contract.origin_system_id)
-        missing = required.difference(self.graph.systems)
+        missing = trip.required_system_ids.difference(self.graph.systems)
         if missing:
             names = ", ".join(str(system) for system in sorted(missing))
             raise ValueError(f"the current SDE is missing required trip systems: {names}")

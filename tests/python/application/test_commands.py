@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-import eve_courier_optimizer.cli as cli_module
+import eve_courier_optimizer.cli.commands as cli_module
 from eve_courier_optimizer.application.plan_file import solve_result_to_dict, write_solve_result
 from eve_courier_optimizer.application.planner import CourierPlanner
 from eve_courier_optimizer.cli import main

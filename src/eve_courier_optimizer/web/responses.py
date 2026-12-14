@@ -22,7 +22,7 @@ from eve_courier_optimizer.domain import (
     security_band,
     volume_units_to_decimal,
 )
-from eve_courier_optimizer.routing.route_problem import RouteProblem
+from eve_courier_optimizer.routing.candidates import CandidatePool
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from eve_courier_optimizer.web.contracts import (
     ExecutionPayload,
@@ -121,8 +121,8 @@ def trip_response(
     return cast(ExecutionPayload, payload)
 
 
-def scope_payload(problem: RouteProblem) -> RankScope:
-    scope = problem.scope
+def scope_payload(pool: CandidatePool) -> RankScope:
+    scope = pool.scope
     return {
         "public_couriers_seen": scope.public_couriers_seen,
         "eligible_contracts": scope.eligible_contracts,
@@ -217,8 +217,8 @@ def _decorate_route_step(
         step["mandatory"] = mandatory
 
 
-def ranked_contracts(problem: RouteProblem, graph: UniverseGraph) -> RankingPayload:
-    scores = problem.rank_contracts()
+def ranked_contracts(pool: CandidatePool, graph: UniverseGraph) -> RankingPayload:
+    scores = pool.rank_contracts()
     items: list[RankItem] = []
     for score in scores[:50]:
         contract = score.contract
@@ -248,4 +248,4 @@ def ranked_contracts(problem: RouteProblem, graph: UniverseGraph) -> RankingPayl
                 ),
             }
         )
-    return {"scope": scope_payload(problem), "items": items}
+    return {"scope": scope_payload(pool), "items": items}

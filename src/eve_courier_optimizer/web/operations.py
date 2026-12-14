@@ -9,7 +9,7 @@ from enum import StrEnum
 from eve_courier_optimizer.application.courier_trip import CourierTrip
 from eve_courier_optimizer.application.planner import CourierPlanner, RoutePlan
 from eve_courier_optimizer.domain import ContractSnapshot
-from eve_courier_optimizer.routing.route_problem import RouteProblem
+from eve_courier_optimizer.routing.candidates import CandidatePool
 from eve_courier_optimizer.web import requests
 
 
@@ -26,17 +26,12 @@ class ScanObservation:
 
 
 @dataclass(frozen=True, slots=True)
-class Ranking:
-    problem: RouteProblem
-
-
-@dataclass(frozen=True, slots=True)
 class ProposedPlan:
     snapshot: ContractSnapshot
     plan: RoutePlan
 
 
-OperationResult = ScanObservation | Ranking | ProposedPlan
+OperationResult = ScanObservation | CandidatePool | ProposedPlan
 
 
 def compute_operation(
@@ -87,11 +82,7 @@ def compute_operation(
         raise ValueError("the saved observation uses an older SDE; scan again")
     request = requests.PlanRequest.from_json(body, snapshot, graph, at)
     if operation is Operation.RANK:
-        return Ranking(
-            RouteProblem.from_snapshot(
-                snapshot, graph, request.constraints, max_candidates=request.max_candidates
-            )
-        )
+        return planner.rank(snapshot, request.constraints, max_candidates=request.max_candidates)
     return ProposedPlan(
         snapshot,
         planner.solve(

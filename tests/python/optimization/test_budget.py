@@ -9,7 +9,7 @@ from eve_courier_optimizer.domain import ProofStatus
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
 from eve_courier_optimizer.optimization.models.pickup_delivery import PickupDeliveryModel
 from eve_courier_optimizer.optimization.models.selection_bounds import SelectionCuts
-from eve_courier_optimizer.optimization.search.route_insertion import construct_incumbent
+from eve_courier_optimizer.optimization.search.route_insertion import RouteBuilder
 from eve_courier_optimizer.optimization.solver_config import SearchBudget
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
@@ -40,12 +40,12 @@ def test_expiration_after_construction_keeps_incumbent_and_skips_later_search(
         tiny_graph,
         constraints(now, horizon=50, collateral=100),
     )
-    incumbent = construct_incumbent(problem, tiny_graph)
+    incumbent = RouteBuilder(problem, tiny_graph).construct()
     assert incumbent is not None
     clock = [100.0]
     monkeypatch.setattr("time.perf_counter", lambda: clock[0])
 
-    def construct(p: RouteProblem, g: UniverseGraph, *, deadline: float) -> VerifiedRoute:
+    def construct(builder: RouteBuilder, *, deadline: float) -> VerifiedRoute:
         assert deadline == 110
         clock[0] = 111
         return incumbent
@@ -53,9 +53,7 @@ def test_expiration_after_construction_keeps_incumbent_and_skips_later_search(
     def forbidden(*args: object, **kwargs: object) -> Never:
         raise AssertionError("an expired solve started another search phase")
 
-    monkeypatch.setattr(
-        "eve_courier_optimizer.optimization.search.route_insertion.construct_incumbent", construct
-    )
+    monkeypatch.setattr(RouteBuilder, "construct", construct)
     monkeypatch.setattr(
         "eve_courier_optimizer.optimization.models.selection_bounds.build_selection_cuts", forbidden
     )

@@ -2,17 +2,17 @@ import { $, fmtNumber, fmtISK, fmtDuration, showNotice } from "./display.js";
 import { api, ApiError } from "./api.js";
 import { decode } from "./contract_validation.js";
 import { PlanningForm } from "./planner_form.js";
-import { renderProof, renderRoute, renderCommitments, renderRank } from "./route_view.js";
+import { runJob, waitForJob, cancelJob } from "./jobs.js";
+import { renderRank } from "./route_view.js";
+import { renderSnapshot, renderTrip, updateSnapshotAge, setWorkflow } from "./workspace_view.js";
 
 /** @typedef {import('./contracts').PlanPayload} Plan */
 /** @typedef {import('./contracts').ExecutionPayload} Execution */
 /** @typedef {import('./contracts').SnapshotSummary} Snapshot */
-/** @typedef {import('./contracts').RunningJob | import('./contracts').CompletedJob | import('./contracts').FailedJob | import('./contracts').CancelledJob} Job */
-/** @typedef {import('./contracts').ScanResponse | import('./contracts').PlanResponse | import('./contracts').RankResponse} OperationResult */
 /** @typedef {{revision: number, proposal_id: string | null}} Identity */
 /** @type {{snapshot: Snapshot | null, plan: Plan | null, execution: Execution | null,
  * busy: boolean, revision: number | null, proposalId: string | null,
- * readonly canArm: boolean, readonly pendingArm: boolean, jobId: string | null}} */
+ * readonly canArm: boolean, readonly pendingArm: boolean}} */
 const state = {
   snapshot: null,
   plan: null,
@@ -22,7 +22,6 @@ const state = {
   proposalId: null,
   get canArm() { return Boolean(this.proposalId && this.plan?.certificate?.feasibility_verified); },
   get pendingArm() { return this.canArm && Boolean(this.execution); },
-  jobId: null,
 };
 
 const form = new PlanningForm();
@@ -37,49 +36,6 @@ function rememberRevision(payload) {
 /** @param {string} path @param {object} body */
 function mutate(path, body) {
   return api(path, "ExecutionResponse", { body: { ...body, expected_revision: state.revision } });
-}
-
-/** @param {Job} job @returns {Promise<OperationResult | null>} */
-async function waitForJob(job) {
-  state.jobId = job.id;
-  $("#cancel-job").classList.remove("hidden");
-  $("#cancel-job").disabled = false;
-  try {
-    while (job.status === "running") {
-      $("#busy-detail").textContent = job.progress;
-      await new Promise((resolve) => window.setTimeout(resolve, 300));
-      job = (await api(`/api/jobs/${job.id}`, "JobEnvelope")).job;
-    }
-    if (job.status === "failed") throw new Error(job.error || "Background operation failed.");
-    if (job.status === "cancelled") {
-      showNotice("info", "Operation cancelled.", "The saved snapshot, plan and accepted commitments were preserved.");
-      return null;
-    }
-    return job.result;
-  } finally {
-    state.jobId = null;
-    $("#cancel-job").classList.add("hidden");
-  }
-}
-
-/** @template {"ScanResponse" | "RankResponse" | "PlanResponse"} K
- * @param {"scan" | "rank" | "solve" | "replan"} operation @param {object} body @param {K} contract
- * @returns {Promise<import('./contracts').ContractTypes[K] | null>} */
-async function runJob(operation, body, contract) {
-  const response = await api("/api/jobs", "JobEnvelope", { body: { operation, input: { ...body, expected_revision: state.revision } } });
-  const result = await waitForJob(response.job);
-  return result === null ? null : decode(result, contract);
-}
-
-async function cancelJob() {
-  if (!state.jobId) return;
-  $("#cancel-job").disabled = true;
-  try {
-    await api(`/api/jobs/${state.jobId}/cancel`, "JobEnvelope", { body: {} });
-  } catch (error) {
-    $("#cancel-job").disabled = false;
-    $("#busy-detail").textContent = error instanceof Error ? error.message : String(error);
-  }
 }
 
 /** @param {boolean} active @param {string} [title] @param {string} [detail] */
@@ -118,17 +74,6 @@ async function withBusy(title, detail, action) {
   }
 }
 
-/** @param {string} stage */
-function setWorkflow(stage) {
-  const order = ["scan", "rank", "solve", "run"];
-  const current = order.indexOf(stage);
-  order.forEach((name, index) => {
-    const node = $(`#step-${name}`);
-    node.classList.toggle("done", index < current);
-    node.classList.toggle("active", index === current);
-  });
-}
-
 function updateButtons() {
   $("#start-execution").disabled = state.busy || !state.canArm;
   const hasSnapshot = Boolean(state.snapshot);
@@ -151,164 +96,29 @@ function updateButtons() {
 }
 
 /** @param {Snapshot | null} snapshot */
-function renderSnapshot(snapshot) {
+function setSnapshot(snapshot) {
   state.snapshot = snapshot;
   form.snapshot = snapshot;
-  if (!snapshot) {
-    $("#snapshot-pill").textContent = "No snapshot";
-    $("#metric-observed").textContent = "--";
-    $("#metric-scope").textContent = "Scan a region to establish scope";
-    form.updateRiskStatus();
-    setWorkflow("scan");
-    updateButtons();
-    return;
-  }
-  const regionNames = snapshot.region_names || [];
-  const names = regionNames.length > 4
-    ? `${regionNames.length} regions`
-    : (regionNames.join(", ") || snapshot.region_ids.join(", "));
-  updateSnapshotAge();
-  $("#metric-observed").textContent = fmtNumber(snapshot.contracts);
-  $("#metric-scope").textContent = `${names} · observed ${new Date(snapshot.fetched_at).toLocaleString()}`;
   form.updateRiskStatus();
-  setWorkflow(state.plan ? "solve" : "rank");
-  updateButtons();
+  renderSnapshot(snapshot);
 }
 
-function updateSnapshotAge() {
-  if (!state.snapshot) return;
-  const fetchedAt = Date.parse(state.snapshot.fetched_at);
-  const ageSeconds = Number.isFinite(fetchedAt)
-    ? Math.max(0, (Date.now() - fetchedAt) / 1000)
-    : state.snapshot.age_seconds;
-  $("#snapshot-pill").textContent = `${fmtNumber(state.snapshot.contracts)} couriers · ${fmtDuration(ageSeconds)} old`;
-}
-
-/** @param {Plan | null} plan */
-function renderPlan(plan) {
+/** @param {Plan | null} plan @param {Execution | null} execution */
+function setTrip(plan, execution) {
+  if (state.plan !== plan) $("#locked-confirm").checked = false;
   state.plan = plan;
-  renderProof(plan);
-  renderRoute(plan, state.execution, state.pendingArm);
-  if (!plan) {
-    $("#metric-reward").textContent = "--";
-    $("#metric-selected").textContent = "No route solved yet";
-    $("#metric-duration").textContent = "--";
-    $("#metric-route").textContent = "Modelled from your timing inputs";
-    $("#execution-card").classList.add("hidden");
-    updateButtons();
-    return;
-  }
-  $("#metric-reward").textContent = fmtISK(plan.summary.total_reward_isk);
-  const selected = plan.summary.selected_contract_ids?.length || 0;
-  $("#metric-selected").textContent = `${selected} optional contract${selected === 1 ? "" : "s"} selected`;
-  $("#metric-duration").textContent = fmtDuration(plan.summary.finish_seconds);
-  const contractEvents = plan.route?.length || 0;
-  const travelLegs = plan.travel_legs?.length || 0;
-  $("#metric-route").textContent = `${contractEvents} contract events · ${travelLegs} travel legs`;
-  $("#execution-card").classList.remove("hidden");
-  setWorkflow(state.execution ? "run" : "solve");
+  state.execution = execution;
+  renderTrip(plan, execution, state.pendingArm);
+  setWorkflow(execution ? "run" : plan ? "solve" : state.snapshot ? "rank" : "scan");
   updateButtons();
-}
-
-/** @param {Execution | null} execution */
-function renderExecutionLock(execution) {
-  const banner = $("#execution-lock-banner");
-  const topPill = $("#execution-top-pill");
-  const endButton = $("#end-execution-banner");
-  if (!execution) {
-    banner.classList.add("hidden");
-    topPill.classList.add("hidden");
-    endButton.classList.add("hidden");
-    return;
-  }
-
-  const activeCount = Number(execution.active_count || 0);
-  const safeToEnd = Boolean(execution.can_end_safely);
-  const currentSystem = execution.current_system_name || execution.current_system_id || "unknown system";
-  const deadline = execution.session_deadline ? new Date(execution.session_deadline) : null;
-  const expired = deadline instanceof Date && Number.isFinite(deadline.getTime()) && deadline.getTime() < Date.now();
-
-  banner.classList.remove("hidden");
-  topPill.classList.remove("hidden");
-  endButton.classList.toggle("hidden", !safeToEnd);
-  $("#execution-top-pill-text").textContent = safeToEnd
-    ? "Execution open · safe to end"
-    : `Live route · ${activeCount} committed`;
-
-  if (safeToEnd) {
-    $("#execution-lock-title").textContent = "The previous execution session is still open";
-    $("#execution-lock-detail").textContent = "No accepted courier commitments remain. End execution to unlock a fresh Scan, Rank and Solve, or resume the route if you still need its waypoints.";
-  } else if (expired) {
-    $("#execution-lock-title").textContent = "The saved route is past its planning horizon";
-    $("#execution-lock-detail").textContent = `${activeCount} accepted courier commitment${activeCount === 1 ? " is" : "s are"} still protected at ${currentSystem}. The optimizer will not forget them automatically; record real progress or deliberately reset the live session.`;
-  } else {
-    $("#execution-lock-title").textContent = "A courier route is still in progress";
-    $("#execution-lock-detail").textContent = `${activeCount} accepted courier commitment${activeCount === 1 ? " is" : "s are"} protected at ${currentSystem}. Scan, Rank and Solve stay locked so a restart cannot silently discard them; use Refresh market & replan for new opportunities.`;
-  }
 }
 
 async function extendHorizon() {
   const result = await withBusy("Extending planning horizon…", "Preserving every contract deadline.",
     () => mutate("/api/execution/extend", { minutes: $("#extend-minutes").value }));
   if (!result) return;
-  renderPlan(null);
-  renderExecution(result.execution);
+  setTrip(null, result.execution);
   showNotice("success", "Planning horizon extended.", "Accepted contracts and their deadlines are unchanged. Replan to compute a new route.");
-}
-
-/** @param {Execution | null} execution */
-function renderExecution(execution) {
-  state.execution = execution;
-  renderCommitments(execution);
-  const card = $("#execution-card");
-  const commit = $("#commit-box");
-  const liveTools = $("#live-tools");
-  if (!execution) {
-    $("#execution-state-pill").textContent = "Plan ready";
-    $("#exec-system").textContent = "--";
-    $("#exec-active").textContent = "0";
-    $("#exec-cargo").textContent = "0 m³";
-    $("#exec-collateral").textContent = "0 ISK";
-    commit.classList.toggle("hidden", !state.plan);
-    liveTools.classList.add("hidden");
-    if (!state.plan) card.classList.add("hidden");
-  } else {
-    card.classList.remove("hidden");
-    commit.classList.toggle("hidden", !state.pendingArm);
-    liveTools.classList.remove("hidden");
-    $("#execution-state-pill").textContent = state.pendingArm
-      ? "Replan review"
-      : execution.can_end_safely
-        ? "No accepted commitments"
-        : "Execution active";
-    $("#exec-system").textContent = execution.current_system_name || String(execution.current_system_id);
-    $("#exec-active").textContent = fmtNumber(execution.active_count);
-    $("#exec-cargo").textContent = `${fmtNumber(execution.cargo_in_use_m3, 3)} m³`;
-    $("#exec-collateral").textContent = fmtISK(execution.collateral_locked_isk);
-    const guidance = $("#execution-guidance");
-    const resetButton = $("#reset-execution");
-    if (state.pendingArm) {
-      guidance.textContent = "This revised route and avoidance policy are a proposal until you apply them. Existing accepted commitments remain live and can still be recorded. If a proposed new contract is unavailable, refresh and replan again instead of arming it.";
-    } else if (execution.can_end_safely) {
-      guidance.textContent = "No accepted courier commitments remain. You may keep following or replanning this trip, or end execution to unlock a completely new scan and plan.";
-    } else {
-      guidance.textContent = "Accepted courier commitments are protected during replanning and cannot be silently dropped. Record real pickups and deliveries as they happen.";
-    }
-    if (execution.can_end_safely) {
-      resetButton.textContent = "End execution & start new plan";
-      resetButton.classList.remove("danger");
-    } else {
-      resetButton.textContent = "Reset live session (advanced)";
-      resetButton.classList.add("danger");
-    }
-    setWorkflow("run");
-  }
-  renderExecutionLock(execution);
-  $("#start-execution").textContent = state.execution ? "Apply revised plan to execution" : "Arm this plan for execution";
-  const locked = (state.plan?.model?.collateral_mode || state.execution?.collateral_mode) === "locked";
-  $("#locked-confirm-row").classList.toggle("hidden", !locked);
-  renderRoute(state.plan, state.execution, state.pendingArm);
-  updateButtons();
 }
 
 /** @returns {Promise<void>} */
@@ -326,10 +136,9 @@ async function loadStatus() {
       throw new Error("The server returned an invalid workspace status.");
     }
     $("#sde-pill").textContent = `SDE ${payload.sde.build_number} · ${fmtNumber(payload.sde.systems)} systems`;
-    renderSnapshot(payload.snapshot);
+    setSnapshot(payload.snapshot);
     form.hydratePlannerFromPlan(payload.plan);
-    renderPlan(payload.plan);
-    renderExecution(payload.execution);
+    setTrip(payload.plan, payload.execution);
     if (payload.job?.operation === "rank" && payload.job.status === "completed") {
       renderRank(decode(payload.job.result, "RankResponse"));
     }
@@ -384,11 +193,11 @@ async function scan() {
       : form.regionScope === "security"
         ? "Skipping SDE regions that contain no system in the selected security bands; mixed regions are retained."
         : "Using bounded ESI concurrency and cache/rate-limit handling; gate intel covers every region this configured route could traverse.",
-    () => runJob("scan", body, "ScanResponse"),
+    () => runJob("scan", body, "ScanResponse", state.revision),
   );
   if (!result?.snapshot) return;
-  renderSnapshot(result.snapshot);
-  renderPlan(null);
+  setSnapshot(result.snapshot);
+  setTrip(null, null);
   renderRank(null);
   const riskRequested = $("#gank-awareness").checked;
   const riskReady = Boolean(result.snapshot.threat_intel_fetched_at);
@@ -408,7 +217,7 @@ async function rank() {
   const result = await withBusy(
     "Ranking feasible opportunities…",
     "Applying endpoint, security, danger-policy, capacity, collateral, expiry and horizon filters.",
-    () => runJob("rank", form.plannerPayload(), "RankResponse"),
+    () => runJob("rank", form.plannerPayload(), "RankResponse", state.revision),
   );
   if (!result) return;
   renderRank(result);
@@ -426,11 +235,10 @@ async function solve() {
   const result = await withBusy(
     "Optimizing route & proving reward…",
     cap ? "Exact inside the retained candidate set. The certificate will mark the global scope as truncated." : "No candidate cap: the solver is working over every eligible contract retained by safe reductions.",
-    () => runJob("solve", form.plannerPayload(), "PlanResponse"),
+    () => runJob("solve", form.plannerPayload(), "PlanResponse", state.revision),
   );
   if (!result) return;
-  renderPlan(result.plan);
-  renderExecution(null);
+  setTrip(result.plan, result.execution);
   const cert = result.plan.certificate;
   const global = cert.status === "proven_optimal" && cert.scope_untruncated;
   showNotice(
@@ -453,7 +261,7 @@ async function startExecution() {
     () => mutate("/api/execution/start", { proposal_id: state.proposalId, confirm_locked_acceptance: locked && selected > 0 && $("#locked-confirm").checked }),
   );
   if (!result) return;
-  renderExecution(result.execution);
+  setTrip(state.plan, result.execution);
   showNotice("success", "Execution session armed.", "Use the route-table buttons to record real pickups and deliveries.");
 }
 
@@ -467,7 +275,7 @@ async function recordAction(action, contractId) {
     () => mutate("/api/action", { action, contract_id: contractId, at: "now" }),
   );
   if (!result) return;
-  renderExecution(result.execution);
+  setTrip(state.plan, result.execution);
   if (invalidatesReview) {
     showNotice(
       "warning",
@@ -488,7 +296,7 @@ async function recordRouteSystem(systemId, systemName) {
     () => mutate("/api/action", { action: "route_system", system_id: systemId, at: "now" }),
   );
   if (!result) return;
-  renderExecution(result.execution);
+  setTrip(state.plan, result.execution);
   showNotice(
     invalidatesReview ? "warning" : "success",
     invalidatesReview ? "Route progress recorded; proposal expired." : "Route progress recorded.",
@@ -502,16 +310,13 @@ async function replan() {
   const result = await withBusy(
     "Refreshing market & replanning…",
     "Accepted contracts remain mandatory; fresh public opportunities may be added around them.",
-    () => runJob("replan", { ...form.plannerPayload(), refresh: true }, "PlanResponse"),
+    () => runJob("replan", { ...form.plannerPayload(), refresh: true }, "PlanResponse", state.revision),
   );
   if (!result) return;
-  renderSnapshot(result.snapshot);
+  setSnapshot(result.snapshot);
   form.hydratePlannerFromPlan(result.plan);
-  renderPlan(result.plan);
-  renderExecution(result.execution);
-  $("#locked-confirm").checked = false;
+  setTrip(result.plan, result.execution);
   if (result.plan.certificate?.status === "proven_infeasible") {
-    renderExecution(result.execution);
     if ((result.execution?.active_count || 0) > 0) {
       showNotice(
         "error",
@@ -528,7 +333,6 @@ async function replan() {
     return;
   }
   if (state.pendingArm) {
-    $("#start-execution").textContent = "Apply revised plan to execution";
     showNotice("warning", "Replan is ready but not armed yet.", "Review the new certificate and route. In locked mode, accept any newly selected contracts in EVE before applying the revised plan.");
   } else if (state.canArm) {
     showNotice("success", "Replan ready.", "Existing accepted shipments remain mandatory; future optional jobs become commitments only when you record their pickups.");
@@ -547,9 +351,7 @@ async function resetExecution() {
     () => mutate("/api/execution/reset", {}),
   );
   if (!result) return;
-  renderPlan(null);
-  renderExecution(null);
-  $("#start-execution").textContent = "Arm this plan for execution";
+  setTrip(null, null);
   if (canEndSafely) {
     showNotice("success", "Execution ended.", "Planning is unlocked. Scan fresh market data or solve again from the current snapshot.");
   } else {
@@ -570,7 +372,6 @@ function wireEvents() {
     $("#execution-card").scrollIntoView({ behavior: "smooth", block: "start" });
   });
   $("#end-execution-banner").addEventListener("click", resetExecution);
-  $("#collateral-mode").addEventListener("change", () => renderExecution(state.execution));
   document.addEventListener("click", (event) => {
     if (!(event.target instanceof Element)) return;
     const button = event.target.closest("button.row-action");
@@ -582,4 +383,4 @@ function wireEvents() {
 
 wireEvents();
 loadStatus();
-window.setInterval(updateSnapshotAge, 1000);
+window.setInterval(() => updateSnapshotAge(state.snapshot), 1000);

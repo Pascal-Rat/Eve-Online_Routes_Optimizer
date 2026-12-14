@@ -18,8 +18,11 @@ from eve_courier_optimizer.domain import (
     TravelTimeModel,
 )
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
-from eve_courier_optimizer.optimization.models import selection_bounds as bounds
-from eve_courier_optimizer.optimization.models.selection_bounds import build_selection_cuts
+from eve_courier_optimizer.optimization.models import capacity as capacity_bounds
+from eve_courier_optimizer.optimization.models.selection_bounds import (
+    SelectionCuts,
+    build_selection_cuts,
+)
 from eve_courier_optimizer.optimization.models.system_tour import SystemTourModel
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
@@ -189,7 +192,7 @@ def test_lifted_transform_preserves_every_small_integer_packing() -> None:
     # Check the private transform directly against an independent packing enumeration.
     for capacity in range(2, 21):
         for threshold in range(1, capacity // 2 + 1):
-            spec = bounds._LiftedResourceWorkSpec(capacity, "volume", threshold)  # pyright: ignore[reportPrivateUsage]
+            spec = capacity_bounds._LiftedResourceWorkSpec(capacity, "volume", threshold)  # pyright: ignore[reportPrivateUsage]
             best = [0] * (capacity + 1)
             for load in range(1, capacity + 1):
                 best[load] = max(best[load - w] + spec.demand(w) for w in range(1, load + 1))
@@ -218,23 +221,21 @@ def test_lifted_work_tightens_mixed_load_bound(
         Mock(return_value=()),
     )
     # White-box comparison deliberately disables one internal mathematical strengthening.
-    specs = bounds._resource_work_specs  # pyright: ignore[reportPrivateUsage]
+    specs = capacity_bounds._resource_work_specs  # pyright: ignore[reportPrivateUsage]
 
-    def without_lifting(p: RouteProblem) -> list[bounds._ResourceWorkSpec]:  # pyright: ignore[reportPrivateUsage]
-        return [s for s in specs(p) if not isinstance(s, bounds._LiftedResourceWorkSpec)]  # pyright: ignore[reportPrivateUsage]
+    def without_lifting(p: RouteProblem) -> list[capacity_bounds._ResourceWorkSpec]:  # pyright: ignore[reportPrivateUsage]
+        return [s for s in specs(p) if not isinstance(s, capacity_bounds._LiftedResourceWorkSpec)]  # pyright: ignore[reportPrivateUsage]
 
     with monkeypatch.context() as patch:
         patch.setattr(
-            bounds,
+            capacity_bounds,
             "_resource_work_specs",
             without_lifting,
         )
-        old = SystemTourModel(problem, selection_cuts=bounds.SelectionCuts((), ())).solve(
+        old = SystemTourModel(problem, selection_cuts=SelectionCuts((), ())).solve(
             max_time_seconds=2
         )
-    new = SystemTourModel(problem, selection_cuts=bounds.SelectionCuts((), ())).solve(
-        max_time_seconds=2
-    )
+    new = SystemTourModel(problem, selection_cuts=SelectionCuts((), ())).solve(max_time_seconds=2)
     assert old.upper_bound_units == 300
     assert new.upper_bound_units == solve_exhaustively(problem).objective_units == 200
 
@@ -266,7 +267,7 @@ def test_pair_projection_respects_absolute_and_rolling_deadlines(
         replace(constraints(now, horizon=180_000, mode=mode), travel=TravelTimeModel(20_000, 100)),
     )
     assert len(problem.contracts) == 2
-    cuts = bounds.build_selection_cuts(problem)
+    cuts = build_selection_cuts(problem)
     assert bool(cuts.pairs) is incompatible
     # Independently enumerate every event ordering, with the verifier handling time semantics.
     actions = tuple(PlannedAction(action, i) for i in (1, 2) for action in ActionKind)
@@ -293,7 +294,7 @@ def test_pair_projection_expiry_is_strict_but_completion_deadline_is_inclusive(
             tiny_graph,
             c,
         )
-        assert bool(bounds.build_selection_cuts(problem).pairs) is cut
+        assert bool(build_selection_cuts(problem).pairs) is cut
     # Together both jobs finish exactly at their locked deadline; rejecting equality is unsound.
     problem = RouteProblem.from_snapshot(
         make_snapshot(now, *(replace(job, volume_units=40) for job in jobs)),
@@ -305,7 +306,7 @@ def test_pair_projection_expiry_is_strict_but_completion_deadline_is_inclusive(
             travel=TravelTimeModel(43000, 100),
         ),
     )
-    assert bounds.build_selection_cuts(problem).pairs == ()
+    assert build_selection_cuts(problem).pairs == ()
 
 
 def test_master_must_allow_pickup_delivery_system_revisits(
@@ -316,6 +317,6 @@ def test_master_must_allow_pickup_delivery_system_revisits(
         tiny_graph,
         constraints(now, horizon=50),
     )
-    assert bounds.build_selection_cuts(problem).pairs == ()
+    assert build_selection_cuts(problem).pairs == ()
     assert SystemTourModel(problem).solve(max_time_seconds=2).upper_bound_units == 1000
     assert solve_exhaustively(problem).objective_units == 1000

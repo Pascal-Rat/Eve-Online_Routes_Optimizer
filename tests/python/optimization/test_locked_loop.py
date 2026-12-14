@@ -12,7 +12,7 @@ from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
 from eve_courier_optimizer.optimization.models.pickup_delivery import PickupDeliveryModel
 from eve_courier_optimizer.optimization.search import locked_loop
 from eve_courier_optimizer.optimization.search.locked_loop import solve_loop
-from eve_courier_optimizer.optimization.search.route_insertion import construct_incumbent
+from eve_courier_optimizer.optimization.search.route_insertion import RouteBuilder
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from eve_courier_optimizer.verification.exhaustive_optimum import solve_exhaustively
@@ -97,7 +97,7 @@ def test_rolling_seeds_respect_expiry_and_event_optimum(
         p = RouteProblem.from_snapshot(make_snapshot(now, *items), tiny_graph, c)
         assert solve_loop(p, max_time_seconds=1) is None
         route = PickupDeliveryModel(p)
-        seed = construct_incumbent(p, tiny_graph)
+        seed = RouteBuilder(p, tiny_graph).construct()
         assert seed and seed.simulation.report.valid
         cp = cp_model.CpSolver()
         cp.parameters.num_search_workers = 1

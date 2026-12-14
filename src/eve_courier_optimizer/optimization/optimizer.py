@@ -9,11 +9,11 @@ from ortools.sat.python import cp_model
 
 from eve_courier_optimizer.domain import CollateralMode, SolveResult
 from eve_courier_optimizer.optimization.models import pickup_delivery, selection_bounds, system_tour
-from eve_courier_optimizer.optimization.models.selection_bounds import (
+from eve_courier_optimizer.optimization.models.reward import (
     RewardBoundRecorder,
-    SelectionCuts,
     integer_upper_bound,
 )
+from eve_courier_optimizer.optimization.models.selection_bounds import SelectionCuts
 from eve_courier_optimizer.optimization.proof_certificate import SearchEvidence, certify
 from eve_courier_optimizer.optimization.search import haul_batches, locked_loop, route_insertion
 from eve_courier_optimizer.optimization.solver_config import SearchBudget, SolverConfig
@@ -43,7 +43,8 @@ class RouteOptimizer:
         if self.progress:
             self.progress("Building a feasible route")
         p = self.problem
-        seed = route_insertion.construct_incumbent(p, self.graph, deadline=budget.deadline)
+        builder = route_insertion.RouteBuilder(p, self.graph)
+        seed = builder.construct(deadline=budget.deadline)
         total = p.committed_reward_units + sum(j.reward_units for j in p.contracts)
         search = SearchEvidence(seed, total, "TIME_LIMIT")
         cuts = SelectionCuts((), ())
@@ -54,7 +55,7 @@ class RouteOptimizer:
             if not search.reward_proven and not budget.expired():
                 cuts = selection_bounds.build_selection_cuts(p)
                 search.pairs, search.cliques = len(cuts.pairs), len(cuts.cliques)
-                self._bound_and_repair(search, budget, cuts)
+                self._bound_and_repair(search, budget, cuts, builder)
 
         if not search.reward_proven and not search.proven_infeasible and not budget.expired():
             self._search_events(search, budget, cuts)
@@ -76,11 +77,7 @@ class RouteOptimizer:
         method = "BATCH"
         if result is None:
             # Many shared stops favour the much smaller system tour.
-            endpoints = {
-                s
-                for j in self.problem.contracts
-                for s in (j.origin_system_id, j.destination_system_id)
-            }
+            endpoints = self.problem.endpoint_system_ids
             if search.incumbent and len(endpoints) <= len(search.incumbent.selected_contract_ids):
                 return
             result = locked_loop.solve_loop(self.problem, max_time_seconds=seconds)
@@ -102,7 +99,11 @@ class RouteOptimizer:
             search.solver_status = method + "_OPTIMAL"
 
     def _bound_and_repair(
-        self, search: SearchEvidence, budget: SearchBudget, cuts: SelectionCuts
+        self,
+        search: SearchEvidence,
+        budget: SearchBudget,
+        cuts: SelectionCuts,
+        builder: route_insertion.RouteBuilder,
     ) -> None:
         if self.progress:
             self.progress("Bounding reward and trying the proposed contracts")
@@ -125,9 +126,7 @@ class RouteOptimizer:
             proposal = result.selected_contract_ids
         if not search.reward_proven and not budget.expired():
             assert search.upper_bound_units is not None
-            search.incumbent = route_insertion.repair(
-                self.problem,
-                self.graph,
+            search.incumbent = builder.repair(
                 search.incumbent,
                 proposal,
                 ceiling=search.upper_bound_units,

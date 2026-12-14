@@ -1,11 +1,9 @@
-"""Load the compact route subset of CCP's Static Data Export and find gate paths."""
+"""Find permitted gate paths and resolve names and locations in the EVE universe."""
 
 from __future__ import annotations
 
-import sqlite3
 from collections import OrderedDict, deque
 from collections.abc import Iterable, Mapping
-from contextlib import closing
 from dataclasses import dataclass
 from importlib.resources import as_file, files
 from pathlib import Path
@@ -14,45 +12,14 @@ from typing import Final
 
 from eve_courier_optimizer.domain import SecurityBand, SecurityPolicy, security_band
 
+from .static_data import Region as Region
+from .static_data import SdeMetadata as SdeMetadata
+from .static_data import SolarSystem as SolarSystem
+from .static_data import Stargate as Stargate
+from .static_data import TypeGroup as TypeGroup
+from .static_data import read_sde
+
 DEFAULT_SDE_RESOURCE: Final = "data/route_sde.sqlite3"
-
-
-@dataclass(frozen=True, slots=True)
-class SolarSystem:
-    system_id: int
-    region_id: int
-    name: str
-    security_status: float
-
-
-@dataclass(frozen=True, slots=True)
-class Region:
-    region_id: int
-    name: str
-    faction_id: int | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class Stargate:
-    gate_id: int
-    system_id: int
-    x_m: float
-    y_m: float
-    z_m: float
-
-
-@dataclass(frozen=True, slots=True)
-class TypeGroup:
-    group_id: int
-    category_id: int
-    name: str
-
-
-@dataclass(frozen=True, slots=True)
-class SdeMetadata:
-    build_number: int
-    release_date: str
-    source_url: str
 
 
 type PolicyKey = tuple[float | None, frozenset[SecurityBand] | None, frozenset[int]]
@@ -93,19 +60,22 @@ def _shortest_paths(
         return _ShortestPaths({}, {})
     distances = {source: 0}
     parents: dict[int, int] = {}
-    remaining = targets.copy() if targets is not None else None
+    remaining = targets - {source} if targets is not None else None
     queue = deque([source])
     while queue and (remaining is None or remaining):
         node = queue.popleft()
         distance = distances[node]
-        if remaining is not None:
-            remaining.discard(node)
         if max_jumps is not None and distance >= max_jumps:
             continue
         for neighbor in adjacency[node]:
             if neighbor not in distances:
                 distances[neighbor] = distance + 1
                 parents[neighbor] = node
+                # Every gate costs one jump, so first discovery fixes the shortest path.
+                if remaining is not None:
+                    remaining.discard(neighbor)
+                    if not remaining:
+                        return _ShortestPaths(distances, parents)
                 queue.append(neighbor)
     return _ShortestPaths(distances, parents)
 
@@ -203,98 +173,7 @@ class UniverseGraph:
 
     @classmethod
     def from_sqlite(cls, path: Path) -> UniverseGraph:
-        if not path.exists():
-            raise FileNotFoundError(f"SDE route database not found: {path}")
-        uri = path.resolve().as_uri() + "?mode=ro"
-        with closing(sqlite3.connect(uri, uri=True)) as connection:
-            system_rows = connection.execute(
-                "SELECT system_id, region_id, name, security_status FROM systems"
-            ).fetchall()
-            jump_rows = connection.execute(
-                "SELECT from_system_id, to_system_id FROM jumps"
-            ).fetchall()
-            station_rows = connection.execute(
-                "SELECT station_id, system_id FROM stations"
-            ).fetchall()
-            region_columns = {
-                str(row[1]) for row in connection.execute("PRAGMA table_info(regions)").fetchall()
-            }
-            region_rows = connection.execute(
-                "SELECT region_id, name, faction_id FROM regions"
-                if "faction_id" in region_columns
-                else "SELECT region_id, name, NULL FROM regions"
-            ).fetchall()
-            table_names = {
-                str(row[0])
-                for row in connection.execute(
-                    "SELECT name FROM sqlite_master WHERE type = 'table'"
-                ).fetchall()
-            }
-            gate_rows = (
-                connection.execute("SELECT gate_id, system_id, x_m, y_m, z_m FROM gates").fetchall()
-                if "gates" in table_names
-                else []
-            )
-            group_rows = (
-                connection.execute("SELECT group_id, category_id, name FROM type_groups").fetchall()
-                if "type_groups" in table_names
-                else []
-            )
-            type_rows = (
-                connection.execute("SELECT type_id, group_id FROM item_types").fetchall()
-                if "item_types" in table_names
-                else []
-            )
-            meta = dict(connection.execute("SELECT key, value FROM metadata").fetchall())
-
-        systems = {
-            int(row[0]): SolarSystem(int(row[0]), int(row[1]), str(row[2]), float(row[3]))
-            for row in system_rows
-        }
-        adjacency_work: dict[int, list[int]] = {system_id: [] for system_id in systems}
-        for from_id, to_id in jump_rows:
-            adjacency_work.setdefault(int(from_id), []).append(int(to_id))
-        adjacency = {
-            system_id: tuple(neighbours) for system_id, neighbours in adjacency_work.items()
-        }
-        stations = {int(row[0]): int(row[1]) for row in station_rows}
-        regions = {
-            int(row[0]): Region(
-                int(row[0]),
-                str(row[1]),
-                int(row[2]) if row[2] is not None else None,
-            )
-            for row in region_rows
-        }
-        gates = {
-            int(row[0]): Stargate(
-                int(row[0]),
-                int(row[1]),
-                float(row[2]),
-                float(row[3]),
-                float(row[4]),
-            )
-            for row in gate_rows
-        }
-        type_groups = {
-            int(row[0]): TypeGroup(int(row[0]), int(row[1]), str(row[2])) for row in group_rows
-        }
-        type_group_by_type_id = {int(row[0]): int(row[1]) for row in type_rows}
-        metadata = SdeMetadata(
-            build_number=int(meta["build_number"]),
-            release_date=meta["release_date"],
-            source_url=meta["source_url"],
-        )
-        return cls(
-            systems=systems,
-            adjacency=adjacency,
-            station_systems=stations,
-            regions=regions,
-            metadata=metadata,
-            gates=gates,
-            type_groups=type_groups,
-            type_group_by_type_id=type_group_by_type_id,
-        )
+        return cls(**read_sde(path))
 
     def resolve_system(self, value: object) -> int:
         text = str(value).strip()
@@ -436,7 +315,7 @@ class UniverseGraph:
         if not targets:
             return {}
         paths = _shortest_paths(self._permitted_graph(policy), source, targets=targets)
-        return {node: distance for node, distance in paths.distances.items() if node in targets}
+        return {node: paths.distances[node] for node in targets if node in paths.distances}
 
     def reachable_system_ids(
         self,

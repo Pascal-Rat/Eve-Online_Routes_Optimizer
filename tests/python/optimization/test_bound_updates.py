@@ -14,7 +14,7 @@ from ortools.sat.python import cp_model
 # The response solution sequence exists at runtime but is untyped in OR-Tools 9.15.
 from eve_courier_optimizer.domain import ProofStatus
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
-from eve_courier_optimizer.optimization.models.selection_bounds import RewardBoundRecorder
+from eve_courier_optimizer.optimization.models.reward import RewardBoundRecorder
 from eve_courier_optimizer.optimization.models.system_tour import SystemTourModel
 from eve_courier_optimizer.optimization.search.haul_batches import solve_batches
 from eve_courier_optimizer.routing.route_problem import RouteProblem

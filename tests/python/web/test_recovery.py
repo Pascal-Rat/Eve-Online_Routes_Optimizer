@@ -243,7 +243,7 @@ def test_cli_live_departure_and_embedded_accepted_pickup(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import eve_courier_optimizer.cli as cli_module
+    import eve_courier_optimizer.cli.commands as cli_module
 
     clock = MutableClock(now)
     monkeypatch.setattr(cli_module, "load_bundled_graph", lambda: tiny_graph)

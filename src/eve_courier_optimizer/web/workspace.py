@@ -27,6 +27,7 @@ from eve_courier_optimizer.domain import (
 from eve_courier_optimizer.eve.esi import EsiClient, utc_now
 from eve_courier_optimizer.eve.snapshot_file import snapshot_to_dict
 from eve_courier_optimizer.eve.zkill import ZkillClient
+from eve_courier_optimizer.routing.candidates import CandidatePool
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from eve_courier_optimizer.web import requests, responses
 from eve_courier_optimizer.web.contracts import (
@@ -43,7 +44,6 @@ from eve_courier_optimizer.web.contracts import (
 from eve_courier_optimizer.web.operations import (
     Operation,
     OperationResult,
-    Ranking,
     ScanObservation,
     compute_operation,
 )
@@ -188,9 +188,9 @@ class PlanningWorkspace:
             raise WorkspaceConflict(
                 "the workspace changed while this operation ran; reload and retry"
             )
-        if isinstance(result, Ranking):
+        if isinstance(result, CandidatePool):
             return {
-                **responses.ranked_contracts(result.problem, self.graph),
+                **responses.ranked_contracts(result, self.graph),
                 **self._transition_identity(),
             }
         if isinstance(result, ScanObservation):

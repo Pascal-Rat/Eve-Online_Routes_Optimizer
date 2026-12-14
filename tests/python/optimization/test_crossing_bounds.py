@@ -19,10 +19,8 @@ from eve_courier_optimizer.domain import (
     RoutableContract,
     TravelTimeModel,
 )
-from eve_courier_optimizer.optimization.models.selection_bounds import (
-    SelectionCuts,
-    add_resource_crossing_bounds,
-)
+from eve_courier_optimizer.optimization.models.capacity import add_resource_crossing_bounds
+from eve_courier_optimizer.optimization.models.selection_bounds import SelectionCuts
 from eve_courier_optimizer.optimization.models.system_tour import SystemTourModel
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import Region, SdeMetadata, SolarSystem, UniverseGraph

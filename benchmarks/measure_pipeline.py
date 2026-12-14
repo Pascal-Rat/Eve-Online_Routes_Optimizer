@@ -19,9 +19,7 @@ from eve_courier_optimizer.optimization.models.pickup_delivery import PickupDeli
 from eve_courier_optimizer.optimization.models.selection_bounds import build_selection_cuts
 from eve_courier_optimizer.optimization.models.system_tour import SystemTourModel
 from eve_courier_optimizer.optimization.proof_certificate import canonical_problem_sha256
-from eve_courier_optimizer.optimization.search.route_insertion import (
-    construct_incumbent,
-)
+from eve_courier_optimizer.optimization.search.route_insertion import RouteBuilder
 
 
 def peak_resident_bytes() -> int | None:
@@ -40,7 +38,7 @@ def measure(case: str, *, seed: int) -> dict[str, object]:
     graph, problem = prepare_case(case, seed=seed)
     preparation = time.perf_counter() - started
     started = time.perf_counter()
-    incumbent = construct_incumbent(problem, graph)
+    incumbent = RouteBuilder(problem, graph).construct()
     construction = time.perf_counter() - started
     if incumbent is None:
         raise RuntimeError(f"{case}: construction produced no verified route")

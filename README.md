@@ -155,6 +155,7 @@ The browser interface uses the current time and rechecks the itinerary when you 
 
 | If you want to… | Start here |
 | --- | --- |
+| Find where a rule is implemented | [Code guide](docs/ARCHITECTURE.md) — follow one listing through ranking, routing, acceptance and replanning |
 | Understand how a route can be proved best | [How the solver works](docs/HOW_THE_SOLVER_WORKS.md) — a small example, then the search explained |
 | Check exactly what the planner assumes | [Domain rules](docs/DOMAIN.md) — terms, collateral, deadlines, routes and observations |
 | Inspect reproducible results | [Benchmarks](docs/BENCHMARKS.md) — fixed inputs, known best rewards and comparison commands |

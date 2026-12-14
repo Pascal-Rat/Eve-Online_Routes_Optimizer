@@ -27,7 +27,7 @@ def solve_loop(problem: RouteProblem, *, max_time_seconds: float) -> SearchResul
         or c.terminal_system_id != c.start_system_id
         or len(problem.contracts) > 256
         or not problem.contracts
-        or any(job.days_to_complete * 86400 < c.horizon_seconds for job in problem.contracts)
+        or any(job.delivery_window_seconds < c.horizon_seconds for job in problem.contracts)
     ):
         return None
 

@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import ROUND_FLOOR, Decimal, InvalidOperation
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from eve_courier_optimizer.domain import (
     CollateralMode,
@@ -22,12 +22,14 @@ from eve_courier_optimizer.domain import (
 )
 from eve_courier_optimizer.eve.zkill import DEFAULT_THREAT_WINDOW_SECONDS
 from eve_courier_optimizer.jsonio import json_bool
-from eve_courier_optimizer.optimization import SolverConfig
 from eve_courier_optimizer.routing.security import (
     observed_security_policy,
     reachable_threat_regions,
 )
 from eve_courier_optimizer.routing.universe import UniverseGraph
+
+if TYPE_CHECKING:
+    from eve_courier_optimizer.optimization import SolverConfig
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,6 +153,8 @@ class ReplanRequest:
 
 
 def read_solver_config(body: dict[str, object]) -> SolverConfig:
+    from eve_courier_optimizer.optimization import SolverConfig
+
     try:
         time_limit = float(str(body.get("time_limit", 60)))
         workers = int(str(body.get("workers", 4)))

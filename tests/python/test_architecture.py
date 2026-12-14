@@ -9,7 +9,7 @@ import eve_courier_optimizer
 PACKAGE = "eve_courier_optimizer"
 SOURCE = Path(eve_courier_optimizer.__file__).parent
 ALLOWED_DEPENDENCIES: dict[str, set[str]] = {
-    "domain": set(),
+    "domain": {"domain"},
     "jsonio": set(),
     "routing": {"domain", "jsonio", "routing"},
     "verification": {"domain", "routing", "verification"},
@@ -24,6 +24,7 @@ ALLOWED_DEPENDENCIES: dict[str, set[str]] = {
         "optimization",
         "application",
     },
+    "cli": {"domain", "routing", "eve", "optimization", "application", "web", "cli"},
     "web": {"", "domain", "jsonio", "routing", "eve", "optimization", "application", "web"},
 }
 
@@ -58,7 +59,7 @@ def test_dependencies_follow_domain_and_interface_boundaries() -> None:
     for path in SOURCE.rglob("*.py"):
         relative = path.relative_to(SOURCE).with_suffix("")
         owner = relative.parts[0]
-        if owner in {"__init__", "__main__", "cli"}:
+        if owner in {"__init__", "__main__"}:
             continue
         assert owner in ALLOWED_DEPENDENCIES, f"declare the dependency boundary for {relative}"
         for dependency in imports(path):
@@ -70,10 +71,12 @@ def test_dependencies_follow_domain_and_interface_boundaries() -> None:
                 continue
             local = dependency.removeprefix(PACKAGE).lstrip(".")
             area = local.split(".")[0]
+            if owner in {"cli", "web"} and local == "routing.route_problem":
+                violations.append(f"{relative} bypasses CourierPlanner")
             if area not in ALLOWED_DEPENDENCIES[owner]:
                 violations.append(f"{relative} imports {dependency}")
             if (
-                owner in {"application", "web"}
+                owner in {"application", "web", "cli"}
                 and area == "optimization"
                 and local != "optimization"
             ):
@@ -93,3 +96,19 @@ def test_dependencies_follow_domain_and_interface_boundaries() -> None:
             if str(relative) == "application/courier_trip" and area not in {"domain", "routing"}:
                 violations.append(f"courier-trip rules depend on IO or orchestration: {dependency}")
     assert not violations, "\n".join(violations)
+
+
+def test_loading_the_interfaces_does_not_initialize_the_solver() -> None:
+    # A fresh interpreter avoids inheriting OR-Tools from the optimization tests.
+    import subprocess
+    import sys
+
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, eve_courier_optimizer.cli, eve_courier_optimizer.web.server\n"
+            "assert 'ortools' not in sys.modules",
+        ],
+        check=True,
+    )

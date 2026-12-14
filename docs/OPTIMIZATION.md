@@ -77,8 +77,9 @@ A valid flight can be shortened to a tour of the distinct required endpoints. Th
 reserves action service time but relaxes order and exact resource trajectories. It can
 therefore overestimate achievable reward. Its chosen IDs are suggestions for insertion.
 
-[Shared necessary conditions](../src/eve_courier_optimizer/optimization/models/selection_bounds.py)
-make the ceiling more useful.
+[Selection conflicts](../src/eve_courier_optimizer/optimization/models/selection_bounds.py)
+and [capacity bounds](../src/eve_courier_optimizer/optimization/models/capacity.py) tighten
+the ceiling. Both models use the same [reward calculation](../src/eve_courier_optimizer/optimization/models/reward.py).
 
 - **Interactions between jobs.** Test the six legal interleavings of two pickups and two
   deliveries. If all fail even after other optional work is dropped, the pair cannot coexist.
@@ -92,6 +93,11 @@ make the ceiling more useful.
   pivots together or charging real crossings against the shortened tour would be unsafe.
 
 ## Complete event model
+
+[EventCatalog](../src/eve_courier_optimizer/optimization/models/events.py) describes every
+stop once for insertion and exact search. An already collected shipment needs only a
+delivery. An accepted shipment awaiting pickup needs both stops but has already reserved
+collateral. Replay checks these rules independently against the original contracts.
 
 CP-SAT uses one circuit over pickup, delivery, waypoint, start and finish events. A fixed
 artificial finish-to-start arc closes the circuit. Skipped optional events use self-loops.

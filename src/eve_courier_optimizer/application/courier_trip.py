@@ -12,12 +12,12 @@ from eve_courier_optimizer.domain import (
     PlanningConstraints,
     RoutableContract,
     SecurityPolicy,
+    ShipmentLoad,
     SolveResult,
     TravelTimeModel,
+    required_systems,
 )
-from eve_courier_optimizer.routing.security import (
-    observed_security_policy,
-)
+from eve_courier_optimizer.routing.security import observed_security_policy
 from eve_courier_optimizer.routing.universe import UniverseGraph
 
 
@@ -56,25 +56,23 @@ class CourierTrip:
             raise ValueError("completed contract IDs must be positive")
         if len(self.completed_contract_ids) != len(set(self.completed_contract_ids)):
             raise ValueError("completed contract IDs must be unique")
-        active_ids = {shipment.contract.contract_id for shipment in self.active_shipments}
-        if len(active_ids) != len(self.active_shipments):
-            raise ValueError("active shipment contract IDs must be unique")
-        if sum(s.contract.volume_units for s in self.active_shipments if s.picked) > (
-            self.cargo_capacity_units
-        ):
-            raise ValueError("execution cargo exceeds cargo capacity")
-        if sum(s.contract.collateral_units for s in self.active_shipments) > (
-            self.collateral_budget_units
-        ):
-            raise ValueError("execution collateral exceeds budget")
-        if active_ids & set(self.completed_contract_ids):
+        load = ShipmentLoad.from_shipments(self.active_shipments)
+        load.check_limits(
+            cargo_capacity_units=self.cargo_capacity_units,
+            collateral_budget_units=self.collateral_budget_units,
+            max_simultaneous_contracts=self.max_simultaneous_contracts,
+        )
+        if load.contract_ids.intersection(self.completed_contract_ids):
             raise ValueError("a contract cannot be both active and completed")
-        picked_count = sum(1 for shipment in self.active_shipments if shipment.picked)
-        if (
-            self.max_simultaneous_contracts is not None
-            and picked_count > self.max_simultaneous_contracts
-        ):
-            raise ValueError("execution state exceeds the simultaneous-contract limit")
+
+    @property
+    def required_system_ids(self) -> set[int]:
+        return required_systems(
+            self.current_system_id,
+            self.remaining_required_system_ids,
+            self.terminal_system_id,
+            self.active_shipments,
+        )
 
     @classmethod
     def from_plan(
@@ -97,11 +95,8 @@ class CourierTrip:
         if constraints.collateral_mode is CollateralMode.LOCKED:
             optional = {item.contract_id: item for item in contracts}
             for contract_id in result.selected_contract_ids:
-                item = optional[contract_id]
-                active_by_id[contract_id] = ActiveShipment(
-                    contract=item,
-                    deadline=constraints.snapshot_time + timedelta(days=item.days_to_complete),
-                    picked=False,
+                active_by_id[contract_id] = ActiveShipment.accepted(
+                    optional[contract_id], constraints.snapshot_time, picked=False
                 )
         return cls(
             current_time=constraints.snapshot_time,
@@ -135,14 +130,6 @@ class CourierTrip:
             raise ValueError("planning horizon has ended; extend the horizon before replanning")
         remaining = int((self.session_deadline - effective_time).total_seconds())
         security = self.security
-        exemptions = {self.current_system_id}
-        exemptions.update(self.remaining_required_system_ids)
-        if self.terminal_system_id is not None:
-            exemptions.add(self.terminal_system_id)
-        for shipment in self.active_shipments:
-            if not shipment.picked:
-                exemptions.add(shipment.contract.origin_system_id)
-            exemptions.add(shipment.contract.destination_system_id)
         # Refreshed observations may not strand already accepted obligations.
         security = observed_security_policy(
             snapshot,
@@ -152,7 +139,7 @@ class CourierTrip:
             activity_threshold=security.gank_ship_kill_threshold,
             threat_categories=security.threat_categories,
             threat_min_events=security.threat_min_events,
-            exempt_system_ids=frozenset(exemptions),
+            exempt_system_ids=frozenset(self.required_system_ids),
         )
         return PlanningConstraints(
             start_system_id=self.current_system_id,
@@ -186,35 +173,33 @@ class CourierTrip:
             shipment.contract.contract_id: shipment for shipment in self.active_shipments
         }
         existing = active_by_id.get(contract_id)
-        if existing is not None:
+        if existing is None:
+            shipment = self._accept_rolling(snapshot, graph, contract_id, at)
+        else:
             if existing.picked:
                 raise ValueError(f"contract {contract_id} is already picked up")
             if at > existing.deadline:
                 raise ValueError(f"contract {contract_id} is past its delivery deadline")
-            cargo_now = sum(
-                shipment.contract.volume_units
-                for shipment in self.active_shipments
-                if shipment.picked
-            )
-            if cargo_now + existing.contract.volume_units > self.cargo_capacity_units:
-                raise ValueError("pickup would exceed cargo capacity")
-            if (
-                self.max_simultaneous_contracts is not None
-                and sum(1 for shipment in self.active_shipments if shipment.picked) + 1
-                > self.max_simultaneous_contracts
-            ):
-                raise ValueError("pickup would exceed the simultaneous-contract limit")
-            active_by_id[contract_id] = replace(existing, picked=True)
-            return replace(
-                self,
-                current_time=at,
-                current_system_id=existing.contract.origin_system_id,
-                remaining_required_system_ids=(
-                    self.remaining_required_system_ids - {existing.contract.origin_system_id}
-                ),
-                active_shipments=tuple(active_by_id[key] for key in sorted(active_by_id)),
-            )
+            shipment = replace(existing, picked=True)
 
+        # The new trip validates the complete load, including earlier commitments.
+        active_by_id[contract_id] = shipment
+        origin = shipment.contract.origin_system_id
+        return replace(
+            self,
+            current_time=at,
+            current_system_id=origin,
+            remaining_required_system_ids=self.remaining_required_system_ids - {origin},
+            active_shipments=tuple(active_by_id[key] for key in sorted(active_by_id)),
+        )
+
+    def _accept_rolling(
+        self,
+        snapshot: ContractSnapshot | None,
+        graph: UniverseGraph,
+        contract_id: int,
+        at: datetime,
+    ) -> ActiveShipment:
         if self.collateral_mode is CollateralMode.LOCKED:
             raise ValueError("locked-mode pickup must already exist as an accepted commitment")
         if snapshot is None:
@@ -234,33 +219,8 @@ class CourierTrip:
             destination, self.security
         ):
             raise ValueError("rolling pickup violates the execution security policy")
-        locked_now = sum(shipment.contract.collateral_units for shipment in self.active_shipments)
-        cargo_now = sum(
-            shipment.contract.volume_units for shipment in self.active_shipments if shipment.picked
-        )
-        if locked_now + public.collateral_units > self.collateral_budget_units:
-            raise ValueError("pickup would exceed collateral budget")
-        if cargo_now + public.volume_units > self.cargo_capacity_units:
-            raise ValueError("pickup would exceed cargo capacity")
-        if (
-            self.max_simultaneous_contracts is not None
-            and sum(1 for shipment in self.active_shipments if shipment.picked) + 1
-            > self.max_simultaneous_contracts
-        ):
-            raise ValueError("pickup would exceed the simultaneous-contract limit")
-        routable = RoutableContract.resolve(public, origin, destination)
-        active_by_id[contract_id] = ActiveShipment(
-            contract=routable,
-            deadline=at + timedelta(days=public.days_to_complete),
-            picked=True,
-        )
-        return replace(
-            self,
-            current_time=at,
-            current_system_id=origin,
-            remaining_required_system_ids=self.remaining_required_system_ids - {origin},
-            active_shipments=tuple(active_by_id[key] for key in sorted(active_by_id)),
-        )
+        contract = RoutableContract.resolve(public, origin, destination)
+        return ActiveShipment.accepted(contract, at, picked=True)
 
     def deliver(self, contract_id: int, at: datetime) -> CourierTrip:
         if at.tzinfo is None or at < self.current_time:
