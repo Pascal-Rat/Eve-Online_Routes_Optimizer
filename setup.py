@@ -1,15 +1,15 @@
-"""Build the optional closed-loop solver alongside the portable Python planner."""
+"""Bundle the native planner in standard builds. Portable installs use OR-Tools alone."""
+
+import os
 
 from pybind11.setup_helpers import Pybind11Extension
 from setuptools import setup
 
-setup(
-    ext_modules=[
-        Pybind11Extension(
-            "eve_courier_optimizer.optimization.search._loop",
-            ["src/eve_courier_optimizer/optimization/search/loop.cpp"],
-            cxx_std=20,
-            optional=True,
-        )
-    ]
+engine = Pybind11Extension(
+    "eve_courier_optimizer._native",
+    ["native/bindings.cpp", "native/problem.cpp", "native/search.cpp", "native/insertion.cpp"],
+    depends=["native/problem.hpp"],
+    cxx_std=20,
+    extra_compile_args=["/O2"] if os.name == "nt" else ["-O3"],
 )
+setup(ext_modules=[] if os.getenv("EVE_COURIER_PORTABLE") == "1" else [engine])

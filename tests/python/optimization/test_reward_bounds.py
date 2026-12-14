@@ -151,6 +151,7 @@ def test_dense_exact_solve_records_and_uses_bound_strengthening(
     tiny_graph: UniverseGraph,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr("eve_courier_optimizer.backend.engine", None)
     # Exercise the system-master certificate; compact batch certificates have separate coverage.
     monkeypatch.setattr(
         "eve_courier_optimizer.optimization.search.haul_batches.solve_batches",

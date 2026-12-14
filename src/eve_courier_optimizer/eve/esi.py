@@ -35,7 +35,7 @@ from eve_courier_optimizer.jsonio import json_int, json_object, json_string
 
 ESI_BASE_URL: Final = "https://esi.evetech.net"
 ESI_COMPATIBILITY_DATE: Final = "2026-08-05"
-DEFAULT_USER_AGENT: Final = "eve-courier-route-optimizer/1.5.0 (+local EVE route planning)"
+DEFAULT_USER_AGENT: Final = "eve-courier-route-optimizer/1.6.0 (+local EVE route planning)"
 
 
 class EsiError(RuntimeError):

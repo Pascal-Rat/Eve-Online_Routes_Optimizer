@@ -75,6 +75,7 @@ def test_unknown_route_keeps_bound_and_independently_verified_incumbent(
     monkeypatch: pytest.MonkeyPatch,
     presolve: bool,
 ) -> None:
+    monkeypatch.setattr("eve_courier_optimizer.backend.engine", None)
     interrupt_before_solution(monkeypatch, presolve=presolve)
     result = RouteOptimizer(
         bound_problem,
@@ -147,11 +148,9 @@ def test_bound_event_can_close_proof_without_a_solver_solution(
         return status
 
     monkeypatch.setattr(cp_model.CpSolver, "solve", interrupted)
+    # Exercise each CP-SAT stage independently of the native proof.
+    monkeypatch.setattr("eve_courier_optimizer.backend.engine", None)
     if stage == "master":
-        monkeypatch.setattr(
-            "eve_courier_optimizer.optimization.search.locked_loop.solve_loop",
-            Mock(return_value=None),
-        )
         monkeypatch.setattr(
             "eve_courier_optimizer.optimization.search.haul_batches.solve_batches",
             Mock(return_value=None),

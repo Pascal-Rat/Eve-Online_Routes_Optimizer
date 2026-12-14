@@ -7,14 +7,14 @@ The planner runs locally with public ESI data and a bundled map. No EVE login re
 
 ## Run locally
 
-[Download the source](https://github.com/Pascal-Rat/Eve-Online_Routes_Optimizer/archive/refs/heads/main.zip),
-extract it and open a terminal in the project folder. Use **Python 3.12 or newer**.
+Install **Python 3.12**. Open the latest successful [main build](https://github.com/Pascal-Rat/Eve-Online_Routes_Optimizer/actions/workflows/ci.yml?query=branch%3Amain),
+download the artifact for your OS and unzip it. Open a terminal in the folder containing the `.whl` file.
 
 **Linux or macOS**
 
 ```bash
 python3.12 -m venv .venv
-.venv/bin/python -m pip install .
+.venv/bin/python -m pip install ./*.whl
 .venv/bin/eve-courier web
 ```
 
@@ -22,12 +22,12 @@ python3.12 -m venv .venv
 
 ```powershell
 py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install .
+.\.venv\Scripts\python.exe -m pip install (Get-Item .\*.whl).FullName
 .\.venv\Scripts\eve-courier.exe web
 ```
 
 The planner opens at [127.0.0.1:8765](http://127.0.0.1:8765/). Keep the terminal open.
-Next time, run just the last command.
+Next time, run just the last command. [Build from source](docs/BENCHMARKS.md) for other platforms.
 
 ## Plan a haul
 

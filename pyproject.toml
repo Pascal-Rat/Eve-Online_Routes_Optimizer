@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "eve-courier-route-optimizer"
-version = "1.5.0"
+version = "1.6.0"
 description = "Proof-capable route optimization for EVE Online public courier contracts"
 readme = "README.md"
 license = "MIT"

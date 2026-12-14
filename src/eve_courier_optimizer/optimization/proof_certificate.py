@@ -171,7 +171,7 @@ def certify(
     else:
         status = ProofStatus.UNKNOWN
     relaxation = search.master
-    native = search.solver_status == "LOCKED_LOOP_OPTIMAL"
+    native = search.solver_status.startswith("NATIVE_")
     trivial = search.solver_status == "TRIVIAL_BOUND_MATCHED"
     try:
         solver_version = version("eve-courier-route-optimizer" if native or trivial else "ortools")
@@ -188,7 +188,7 @@ def certify(
         if gap is not None and objective is not None
         else None,
         problem_sha256=canonical_problem_sha256(problem),
-        solver_name="Locked-loop branch and bound"
+        solver_name="Native route branch and bound"
         if native
         else ("Total reward bound" if trivial else "OR-Tools CP-SAT"),
         solver_version=solver_version,

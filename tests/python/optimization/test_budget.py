@@ -103,6 +103,7 @@ def test_model_construction_consumes_the_remaining_search_allowance(
     monkeypatch.setattr(
         "eve_courier_optimizer.optimization.models.pickup_delivery.PickupDeliveryModel", build
     )
+    monkeypatch.setattr("eve_courier_optimizer.backend.engine", None)
     monkeypatch.setattr(SolverConfig, "solver", forbidden)
     result = RouteOptimizer(problem, tiny_graph, config=SolverConfig(max_time_seconds=10)).solve()
     assert result.certificate.status is ProofStatus.FEASIBLE_NOT_PROVEN

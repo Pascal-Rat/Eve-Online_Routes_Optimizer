@@ -2,14 +2,14 @@
 
 from dataclasses import dataclass
 
-from eve_courier_optimizer.domain import PlannedAction
+from eve_courier_optimizer.domain import PlannedVisit
 
 
 @dataclass(frozen=True, slots=True)
 class SearchResult:
     objective_units: int | None
     upper_bound_units: int | None
-    visits: tuple[PlannedAction, ...]
+    visits: tuple[PlannedVisit, ...]
     selected_contract_ids: tuple[int, ...]
     complete: bool
     explored_states: int

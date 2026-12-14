@@ -1,6 +1,13 @@
 # CLI and benchmarks
 
-Run these commands from the repository root with the [virtual environment](../README.md) activated.
+## Build from source
+
+[Download and extract the source](https://github.com/Pascal-Rat/Eve-Online_Routes_Optimizer/archive/refs/heads/main.zip).
+In the project folder, activate a Python 3.12+ virtual environment. Run `python -m pip install .`
+with a C++20 compiler, then `eve-courier web`. The [prebuilt wheels](../README.md) include the engine.
+
+Without a compiler, set `EVE_COURIER_PORTABLE=1` before installing in a clean checkout.
+This uses Python for routing and insertion, with OR-Tools for exact optimization.
 
 ## Plan from a scan
 
@@ -15,10 +22,6 @@ Omit `--planning-time now` to replay the scan at its original timestamp.
 Use `eve-courier --help` for other commands.
 
 ## Check the solver offline
-
-A C++20 compiler at install time enables the optional [loop search](../src/eve_courier_optimizer/optimization/search/locked_loop.py).
-It tests combinations for eligible return trips with collateral locked up front.
-The Python planner uses OR-Tools when the extension is unavailable.
 
 ```bash
 python -m pip install -e ".[dev]"
@@ -43,6 +46,6 @@ python -m benchmarks.run_stress --time-limit 10 --seed 17 --workers 4 --output n
 python -m benchmarks.compare_results --baseline old.jsonl --candidate new.jsonl
 ```
 
-Check matching problem fingerprints, solver settings and `native_loop` availability.
+Check matching problem fingerprints, solver settings and `native_engine` availability.
 Compare verified reward, reward ceiling and elapsed time separately.
 The two-hour Empire transport case has a known optimum of 96,151,527 ISK.

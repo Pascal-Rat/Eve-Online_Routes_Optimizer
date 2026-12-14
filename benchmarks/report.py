@@ -8,8 +8,8 @@ from importlib.metadata import version
 from pathlib import Path
 
 import eve_courier_optimizer
+from eve_courier_optimizer import backend
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
-from eve_courier_optimizer.optimization.search.locked_loop import native_solver
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 
@@ -20,10 +20,14 @@ def metadata(runner: str) -> dict[str, object]:
     for path in sorted(root.rglob("*")):
         if path.suffix in {".py", ".cpp"}:
             digest.update(str(path.relative_to(root)).encode() + b"\0" + path.read_bytes())
+    native = root.parents[1] / "native"
+    for path in sorted(native.glob("*")):
+        if path.suffix in {".hpp", ".cpp"}:
+            digest.update(path.name.encode() + b"\0" + path.read_bytes())
     return dict(
         python=platform.python_version(),
         ortools=version("ortools"),
-        native_loop=native_solver is not None,
+        native_engine=backend.engine is not None,
         source_sha256=digest.hexdigest(),
         runner_sha256=hashlib.sha256(Path(runner).read_bytes()).hexdigest(),
     )

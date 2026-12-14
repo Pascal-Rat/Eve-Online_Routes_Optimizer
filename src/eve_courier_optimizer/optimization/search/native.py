@@ -1,0 +1,204 @@
+"""Translate one immutable planning problem to dense C++ indices and replay every answer."""
+
+from __future__ import annotations
+
+import time
+from enum import IntEnum
+
+from eve_courier_optimizer import backend
+from eve_courier_optimizer.domain import (
+    ActionKind,
+    CollateralMode,
+    PlannedAction,
+    PlannedVisit,
+    PlannedWaypoint,
+)
+from eve_courier_optimizer.optimization.search import SearchResult
+from eve_courier_optimizer.routing.route_problem import RouteProblem
+from eve_courier_optimizer.routing.universe import UniverseGraph
+from eve_courier_optimizer.verification.route_replay import VerifiedRoute
+
+type JobRow = tuple[int, int, int, int, int, int, int, int]
+
+
+class _Kind(IntEnum):
+    """Wire values from Kind in native/problem.hpp."""
+
+    OPTIONAL = 0
+    ACCEPTED = 1
+    ABOARD = 2
+    WAYPOINT = 3
+
+
+def _seconds(deadline: float) -> float:
+    return min(86400.0, max(0.0, deadline - time.perf_counter()))
+
+
+class NativeSearch:
+    """One indexed problem for insertion, exact selection and route repair."""
+
+    def __init__(
+        self,
+        problem: RouteProblem,
+        graph: UniverseGraph,
+        engine: backend.Problem,
+        visits: dict[int, PlannedVisit],
+        optional: dict[int, int],
+    ) -> None:
+        self.problem = problem
+        self.graph = graph
+        self.engine = engine
+        self.visits = visits
+        self.codes = {visit: code for code, visit in visits.items()}
+        self.optional = optional
+
+    @classmethod
+    def prepare(cls, p: RouteProblem, graph: UniverseGraph) -> NativeSearch | None:
+        if backend.engine is None:
+            return None
+        c = p.constraints
+        horizon = c.horizon_seconds
+        rolling = c.collateral_mode == CollateralMode.ROLLING
+        systems = {c.start_system_id: 0}
+        for system in sorted(c.mandatory_system_ids(p.active_shipments) | p.endpoint_system_ids):
+            systems.setdefault(system, len(systems))
+        if (
+            len(systems) > 256
+            or len(p.contracts) + len(p.active_shipments) + len(c.intermediate_waypoints) > 1024
+        ):
+            return None
+
+        jobs: list[JobRow] = []
+        visits: dict[int, PlannedVisit] = {}
+        optional: dict[int, int] = {}
+        active = sorted(p.active_shipments, key=lambda s: s.deadline)
+        accepted = {s.contract.contract_id: s for s in active}
+        ordered = [s.contract for s in active] + sorted(p.contracts, key=lambda j: -j.reward_units)
+        if len({job.contract_id for job in ordered}) != len(ordered):
+            raise ValueError("contracts cannot be both optional and active or have duplicate IDs")
+        for system in sorted(c.intermediate_waypoints):
+            index = systems[system]
+            visits[len(jobs) + 1] = PlannedWaypoint(system)
+            jobs.append((index, index, 0, 0, 0, horizon, horizon, _Kind.WAYPOINT))
+        for job in ordered:
+            cid = job.contract_id
+            shipment = accepted.get(cid)
+            code = len(jobs) + 1
+            if shipment is None:
+                optional[cid] = code - 1
+                kind = _Kind.OPTIONAL
+                due = job.delivery_window_seconds
+            else:
+                kind = _Kind.ABOARD if shipment.picked else _Kind.ACCEPTED
+                due = shipment.last_delivery_second(c.snapshot_time)
+            expiry = (
+                job.last_pickup_second(c.snapshot_time) if rolling and not shipment else horizon
+            )
+            destination = systems[job.destination_system_id]
+            origin = destination if kind == _Kind.ABOARD else systems[job.origin_system_id]
+            jobs.append(
+                (
+                    origin,
+                    destination,
+                    job.volume_units,
+                    job.collateral_units,
+                    job.reward_units,
+                    min(expiry, horizon),
+                    min(due, horizon),
+                    kind,
+                )
+            )
+            if kind != _Kind.ABOARD:
+                visits[code] = PlannedAction(ActionKind.PICKUP, cid)
+            visits[-code] = PlannedAction(ActionKind.DELIVERY, cid)
+        matrix = [[p.jump_matrix.get((a, b), -1) for b in systems] for a in systems]
+        parcel_limit = c.max_simultaneous_contracts
+        finish = c.terminal_system_id
+        try:
+            engine = backend.engine.Problem(
+                matrix,
+                jobs,
+                systems[finish] if finish is not None else -1,
+                horizon,
+                c.travel.seconds_per_jump,
+                c.travel.service_seconds,
+                parcel_limit if parcel_limit is not None else len(jobs),
+                c.cargo_capacity_units,
+                c.collateral_budget_units,
+                rolling,
+            )
+        except (ValueError, TypeError, OverflowError):
+            # Incomplete, asymmetric or out-of-range data goes to the general solver intact.
+            return None
+        return cls(p, graph, engine, visits, optional)
+
+    def decode(self, route: list[int]) -> tuple[tuple[PlannedVisit, ...], tuple[int, ...]]:
+        visits = tuple(self.visits[code] for code in route)
+        selected = tuple(
+            sorted(
+                v.contract_id
+                for v in visits
+                if isinstance(v, PlannedAction)
+                and v.action == ActionKind.PICKUP
+                and v.contract_id in self.optional
+            )
+        )
+        return visits, selected
+
+    def construct(self, *, deadline: float) -> VerifiedRoute | None:
+        order = [self.optional[s.contract.contract_id] for s in self.problem.rank_contracts()]
+        if len(order) != len(self.optional):
+            order = list(self.optional.values())
+        route = self.engine.construct(order, _seconds(deadline))
+        return (
+            None
+            if route is None
+            else VerifiedRoute.verify(self.problem, self.graph, *self.decode(route))
+        )
+
+    def exact(self, incumbent: VerifiedRoute | None, seconds: float) -> SearchResult:
+        start = time.perf_counter()
+        if incumbent:
+            incumbent.require_problem(self.problem)
+        floor = incumbent.quality[0] if incumbent else -1
+        complete, reward, route, states = self.engine.exact(floor, seconds)
+        visits, ids = self.decode(route) if route is not None else ((), ())
+        return SearchResult(
+            reward if route is not None else None,
+            reward if complete and reward >= 0 else None,
+            visits,
+            ids,
+            complete,
+            states,
+            time.perf_counter() - start,
+        )
+
+    def repair(
+        self,
+        incumbent: VerifiedRoute | None,
+        proposal: tuple[int, ...],
+        *,
+        ceiling: int,
+        seed: int,
+        deadline: float,
+    ) -> VerifiedRoute | None:
+        if not incumbent or time.perf_counter() >= deadline:
+            return incumbent
+        incumbent.require_problem(self.problem)
+        # An independently verified incumbent can visit a waypoint in transit.
+        # Keep such a route unchanged if it has no explicit marker for reinsertion.
+        if not self.problem.constraints.intermediate_waypoints.issubset(
+            v.system_id for v in incumbent.simulation.visits if isinstance(v, PlannedWaypoint)
+        ):
+            return incumbent
+        if any(visit not in self.codes for visit in incumbent.simulation.visits):
+            return incumbent
+        route = [self.codes[v] for v in incumbent.simulation.visits]
+        preferred = [self.optional[cid] for cid in proposal if cid in self.optional]
+        answer = self.engine.repair(
+            route, preferred, min(ceiling, 1 << 62), seed & 0xFFFFFFFF, _seconds(deadline)
+        )
+        if answer is None or answer == route:
+            return incumbent
+        improved = VerifiedRoute.verify(self.problem, self.graph, *self.decode(answer))
+        return improved if improved.quality > incumbent.quality else incumbent

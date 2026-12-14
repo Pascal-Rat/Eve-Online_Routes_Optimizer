@@ -209,6 +209,7 @@ def test_event_search_handles_higher_order_cargo_infeasibility(
     tiny_graph: UniverseGraph,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr("eve_courier_optimizer.backend.engine", None)
     monkeypatch.setattr(
         "eve_courier_optimizer.optimization.search.haul_batches.solve_batches",
         Mock(return_value=None),

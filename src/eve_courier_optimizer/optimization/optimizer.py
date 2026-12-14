@@ -15,7 +15,7 @@ from eve_courier_optimizer.optimization.models.reward import (
 )
 from eve_courier_optimizer.optimization.models.selection_bounds import SelectionCuts
 from eve_courier_optimizer.optimization.proof_certificate import SearchEvidence, certify
-from eve_courier_optimizer.optimization.search import haul_batches, locked_loop, route_insertion
+from eve_courier_optimizer.optimization.search import haul_batches, route_insertion
 from eve_courier_optimizer.optimization.solver_config import SearchBudget, SolverConfig
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
@@ -50,9 +50,14 @@ class RouteOptimizer:
         cuts = SelectionCuts((), ())
         if search.reward_proven:
             search.solver_status = "TRIVIAL_BOUND_MATCHED"
-        elif len(p.contracts) >= 20 and not budget.expired():
-            self._compact_search(search, budget)
-            if not search.reward_proven and not budget.expired():
+        elif not budget.expired():
+            self._compact_search(search, budget, builder)
+            if (
+                len(p.contracts) >= 20
+                and not search.reward_proven
+                and not search.proven_infeasible
+                and not budget.expired()
+            ):
                 cuts = selection_bounds.build_selection_cuts(p)
                 search.pairs, search.cliques = len(cuts.pairs), len(cuts.cliques)
                 self._bound_and_repair(search, budget, cuts, builder)
@@ -66,24 +71,35 @@ class RouteOptimizer:
         search.wall_time_seconds = time.perf_counter() - started
         return certify(p, search)
 
-    def _compact_search(self, search: SearchEvidence, budget: SearchBudget) -> None:
+    def _compact_search(
+        self, search: SearchEvidence, budget: SearchBudget, builder: route_insertion.RouteBuilder
+    ) -> None:
         """Try at most one exact specialization before constructing either large model."""
         seconds = min(2.0, budget.remaining() / 4)
         if seconds <= 0:
             return
-        result = haul_batches.solve_batches(
-            self.problem, max_time_seconds=seconds, random_seed=self.config.random_seed
-        )
+        p = self.problem
+        result = None
         method = "BATCH"
+        if len(p.contracts) >= 20:
+            result = haul_batches.solve_batches(
+                p, max_time_seconds=seconds, random_seed=self.config.random_seed
+            )
         if result is None:
-            # Many shared stops favour the much smaller system tour.
-            endpoints = self.problem.endpoint_system_ids
-            if search.incumbent and len(endpoints) <= len(search.incumbent.selected_contract_ids):
+            if builder.native is None:
                 return
-            result = locked_loop.solve_loop(self.problem, max_time_seconds=seconds)
-            method = "LOCKED_LOOP"
-        if result is None:
-            return
+            # A large number of parcels sharing very few stops favors the system tour.
+            jobs = len(search.incumbent.selected_contract_ids) if search.incumbent else 0
+            if len(p.endpoint_system_ids) <= jobs and len(p.contracts) >= 20:
+                if len(p.contracts) > 28 or jobs >= 16:
+                    return
+                seconds = min(seconds, 0.2)
+            result = builder.native.exact(search.incumbent, seconds)
+            method = "NATIVE"
+            if result.complete and result.upper_bound_units is None:
+                search.proven_infeasible = True
+                search.upper_bound_units = None
+                search.solver_status = "NATIVE_INFEASIBLE"
         search.compact_seconds = result.wall_time_seconds
         search.branches += result.cp_branches
         search.conflicts += result.cp_conflicts

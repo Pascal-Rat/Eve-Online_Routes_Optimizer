@@ -10,6 +10,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Final
 
+from eve_courier_optimizer import backend
 from eve_courier_optimizer.domain import SecurityBand, SecurityPolicy, security_band
 
 from .static_data import Region as Region
@@ -123,6 +124,7 @@ class UniverseGraph:
         self._reset_caches()
 
     def _reset_caches(self) -> None:
+        self._native_gates: dict[PolicyKey, backend.Gates] = {}
         self._policy_graphs: OrderedDict[PolicyKey, dict[int, tuple[int, ...]]] = OrderedDict()
         self._matrix_cache: OrderedDict[
             tuple[PolicyKey, tuple[int, ...]], dict[tuple[int, int], int]
@@ -136,7 +138,7 @@ class UniverseGraph:
         return {
             key: value
             for key, value in self.__dict__.items()
-            if key not in {"_policy_graphs", "_matrix_cache", "_path_cache"}
+            if key not in {"_native_gates", "_policy_graphs", "_matrix_cache", "_path_cache"}
         }
 
     def __setstate__(self, state: dict[str, object]) -> None:
@@ -302,7 +304,8 @@ class UniverseGraph:
         }
         self._policy_graphs[key] = adjacency
         if len(self._policy_graphs) > 8:
-            self._policy_graphs.popitem(last=False)
+            evicted, _ = self._policy_graphs.popitem(last=False)
+            self._native_gates.pop(evicted, None)
         return adjacency
 
     def distances_from(
@@ -314,7 +317,16 @@ class UniverseGraph:
         targets = set(targets)
         if not targets:
             return {}
-        paths = _shortest_paths(self._permitted_graph(policy), source, targets=targets)
+        graph = self._permitted_graph(policy)
+        if backend.engine is not None:
+            key = _policy_key(policy)
+            try:
+                if key not in self._native_gates:
+                    self._native_gates[key] = backend.engine.Gates(graph)
+                return self._native_gates[key].distances(source, list(targets))
+            except (TypeError, OverflowError):
+                pass  # Arbitrary Python IDs may exceed the native integer range.
+        paths = _shortest_paths(graph, source, targets=targets)
         return {node: paths.distances[node] for node in targets if node in paths.distances}
 
     def reachable_system_ids(

@@ -16,16 +16,20 @@ That is the best possible haul because every combination containing A earns at m
 
 ## From scan to route
 
-1. **Map the legs.** Remove disallowed systems, then find shortest stargate paths between stops.
-   Travel time is jumps × seconds per jump, plus service time for each pickup and delivery.
-2. **Build a first route.** Start with accepted work and required systems. Try inserting each
-   new pickup and a later delivery. Check how much cargo and collateral each leg needs.
-3. **Look for a better combination.** For large searches, a simplified tour of systems can
-   set a reward ceiling by relaxing pickup order. The planner tries to turn those jobs into
-   a valid trip. If needed, OR-Tools CP-SAT searches individual pickups and deliveries.
-   Special searches can solve a shared haul lane or a return trip with collateral locked up front earlier.
-4. **Replay the route.** An independent check follows the itinerary, verifying travel, pickup
-   order, cargo, collateral, deadlines and reward.
+1. **Map the legs.** Filter unsafe or avoided systems, then count the shortest gate paths
+   between stops. Travel time is jumps × seconds per jump, plus pickup and delivery service.
+2. **Build a route.** Keep accepted jobs and required systems. Insert pickup and delivery
+   pairs where they add the fewest jumps and fit the hold. **Before flight** reserves all
+   collateral up front. **At pickup** checks listing expiry and reuses funds after delivery.
+3. **Prove the reward.** The C++ search discards combinations that cannot beat the best
+   verified route. For each promising set it checks possible stop orders, tracking cargo,
+   funds and deadlines. A trip can end at the start, at another system or anywhere.
+4. **Handle harder cases.** A shared lane can be solved in batches. For dense routes or
+   unfinished searches, OR-Tools can bound the reward with a simplified system tour.
+   The planner removes and reinserts jobs to try to reach that ceiling. If needed, CP-SAT
+   searches individual pickups and deliveries. A search limit alone never proves a result.
+5. **Replay every candidate before accepting it.** Python independently checks the gate path,
+   cargo, collateral, deadlines and reward.
 
 ## Reading the result
 
@@ -39,5 +43,5 @@ out of time without verifying a route or ruling one out.
 Every proof covers the scanned jobs and your settings. **Limited jobs** means the search
 excluded candidates. A reward proof leaves open whether an equally profitable trip could be faster.
 
-[Search code](../src/eve_courier_optimizer/optimization/optimizer.py) ·
+[C++ search](../native/search.cpp) · [Solver](../src/eve_courier_optimizer/optimization/optimizer.py) ·
 [Route replay](../src/eve_courier_optimizer/verification/route_replay.py)

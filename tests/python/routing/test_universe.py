@@ -154,3 +154,39 @@ def test_direction_and_unknown_endpoints_are_preserved(tiny_graph: UniverseGraph
     assert graph.shortest_path(999, 999, policy) is None
     assert graph.distances_from(999, {1, 999}, policy) == {}
     assert graph.reachable_system_ids(3, policy, max_jumps=10) == frozenset({3})
+
+
+def test_distances_match_python_across_policies_and_worker_restart(
+    tiny_graph: UniverseGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pickle
+
+    from eve_courier_optimizer import backend
+
+    graph = UniverseGraph(
+        systems=tiny_graph.systems,
+        adjacency={1: (2,), 2: (3, 4), 4: (1,)},
+        regions=tiny_graph.regions,
+        station_systems={},
+        metadata=tiny_graph.metadata,
+    )
+    policies = [
+        SecurityPolicy(minimum_security=None, avoided_system_ids=frozenset({i}))
+        for i in range(1, 11)
+    ]
+    policies += [policies[1], SecurityPolicy(minimum_security=0.45)]
+
+    def results(g: UniverseGraph) -> list[dict[int, int]]:
+        return [
+            g.distances_from(source, {1, 2, 3, 4, 99}, policy)
+            for policy in policies
+            for source in (1, 3, 4, 99)
+        ]
+
+    actual = results(graph)
+    assert actual[-4] == {1: 0, 2: 1, 3: 2}
+    assert actual[-3] == {3: 0}
+    assert actual[-8] == {1: 0}
+    assert results(pickle.loads(pickle.dumps(graph))) == actual
+    monkeypatch.setattr(backend, "engine", None)
+    assert results(graph) == actual

@@ -11,10 +11,11 @@ SOURCE = Path(eve_courier_optimizer.__file__).parent
 ALLOWED_DEPENDENCIES: dict[str, set[str]] = {
     "domain": {"domain"},
     "jsonio": set(),
-    "routing": {"domain", "jsonio", "routing"},
+    "backend": {"_native"},
+    "routing": {"backend", "domain", "jsonio", "routing"},
     "verification": {"domain", "routing", "verification"},
     "eve": {"domain", "jsonio", "routing", "eve"},
-    "optimization": {"domain", "jsonio", "routing", "verification", "optimization"},
+    "optimization": {"backend", "domain", "jsonio", "routing", "verification", "optimization"},
     "application": {
         "domain",
         "jsonio",

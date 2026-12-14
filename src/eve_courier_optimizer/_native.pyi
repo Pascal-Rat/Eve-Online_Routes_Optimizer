@@ -1,0 +1,26 @@
+from collections.abc import Mapping, Sequence
+
+class Gates:
+    def __init__(self, graph: Mapping[int, Sequence[int]], /) -> None: ...
+    def distances(self, source: int, targets: list[int], /) -> dict[int, int]: ...
+
+class Problem:
+    def __init__(
+        self,
+        distance: list[list[int]],
+        jobs: list[tuple[int, int, int, int, int, int, int, int]],
+        finish: int,
+        horizon: int,
+        jump: int,
+        service: int,
+        parcels: int,
+        cargo: int,
+        collateral: int,
+        rolling: bool,
+        /,
+    ) -> None: ...
+    def exact(self, floor: int, seconds: float, /) -> tuple[bool, int, list[int] | None, int]: ...
+    def construct(self, ranked: list[int], seconds: float, /) -> list[int] | None: ...
+    def repair(
+        self, route: list[int], proposal: list[int], ceiling: int, seed: int, seconds: float, /
+    ) -> list[int] | None: ...
