@@ -29,7 +29,8 @@ That is the best possible haul because every combination containing A earns at m
    The planner removes and reinserts jobs to try to reach that ceiling. If needed, CP-SAT
    searches individual pickups and deliveries. A search limit alone never proves a result.
 5. **Replay every candidate before accepting it.** Python independently checks the gate path,
-   cargo, collateral, deadlines and reward.
+   cargo, collateral, deadlines and reward. After proving the reward, the planner can try
+   a shorter order for the same jobs.
 
 ## Reading the result
 

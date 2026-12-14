@@ -173,6 +173,19 @@ class NativeSearch:
             time.perf_counter() - start,
         )
 
+    def shorten(self, incumbent: VerifiedRoute, seconds: float) -> tuple[VerifiedRoute, bool]:
+        """Minimize jumps for a fixed manifest without changing its reward proof."""
+        incumbent.require_problem(self.problem)
+        selected = sorted(self.optional[cid] for cid in incumbent.selected_contract_ids)
+        jumps = sum(len(leg.jump_path) - 1 for leg in incumbent.simulation.travel_legs)
+        complete, route = self.engine.shorten(selected, jumps, seconds)
+        if route is None:
+            return incumbent, complete
+        shorter = VerifiedRoute.verify(self.problem, self.graph, *self.decode(route))
+        if set(shorter.selected_contract_ids) != set(incumbent.selected_contract_ids):
+            raise RuntimeError("duration refinement changed the selected contracts")
+        return shorter, complete
+
     def repair(
         self,
         incumbent: VerifiedRoute | None,

@@ -7,6 +7,7 @@
 #include <optional>
 #include <stdexcept>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace courier {
@@ -16,6 +17,7 @@ using Matrix = std::vector<std::vector<int>>;
 // One-based job numbers. Positive picks up (or visits a waypoint), negative delivers.
 using Route = std::vector<int>;
 using Result = std::tuple<bool, Amount, std::optional<Route>, std::uint64_t>;
+using Refinement = std::pair<bool, std::optional<Route>>;
 using Row = std::array<Amount, 8>;
 
 enum class Kind { Optional, Accepted, Aboard, Waypoint };
@@ -45,6 +47,7 @@ struct Problem {
     bool acceptedAtPickup(const Job& job) const { return rolling && job.kind == Kind::Optional; }
 
     Result exact(Amount floor, double seconds) const;
+    Refinement shorten(const std::vector<int>& selected, int jumps, double seconds) const;
     std::optional<Route> construct(const std::vector<int>& ranked, double seconds) const;
     std::optional<Route> repair(const Route& seed, const std::vector<int>& preferred,
                                 Amount ceiling, unsigned randomSeed, double seconds) const;

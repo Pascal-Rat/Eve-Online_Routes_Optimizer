@@ -9,8 +9,10 @@ from ortools.sat.python import cp_model
 
 from eve_courier_optimizer import backend
 from eve_courier_optimizer.domain import (
+    ActionKind,
     ActiveShipment,
     CollateralMode,
+    PlannedAction,
     RoutableContract,
     TravelTimeModel,
 )
@@ -21,7 +23,7 @@ from eve_courier_optimizer.optimization.search.route_insertion import RouteBuild
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from eve_courier_optimizer.verification.exhaustive_optimum import solve_exhaustively
-from eve_courier_optimizer.verification.route_replay import simulate_and_verify
+from eve_courier_optimizer.verification.route_replay import VerifiedRoute, simulate_and_verify
 from tests.support.scenarios import make_contract, make_snapshot
 from tests.support.scenarios import reward_constraints as constraints
 
@@ -259,6 +261,19 @@ def test_exact_search_matches_cp_sat_with_commitments_and_waypoints(
             else:
                 assert expected == (incumbent.quality[0] if incumbent else None)
 
+        if seed:
+            # Compare duration only for the same fixed set of jobs.
+            shorter, complete = engine.shorten(seed, 1)
+            fixed = PickupDeliveryModel(p.restrict_contracts(seed.selected_contract_ids))
+            for selected in fixed.contract_is_selected.values():
+                fixed.model.add(selected == 1)
+            fixed.model.minimize(fixed.finish_time_seconds)
+            assert solver.solve(fixed.model) == cp_model.OPTIMAL
+            assert complete and shorter.simulation.finish_seconds == solver.value(
+                fixed.finish_time_seconds
+            )
+            assert shorter.selected_contract_ids == seed.selected_contract_ids
+
 
 @native
 @pytest.mark.parametrize(
@@ -297,8 +312,6 @@ def test_obligations_still_apply_when_no_optional_job_pays(
 def test_expiring_pickup_can_precede_a_delivery_at_the_same_station(
     now: datetime, tiny_graph: UniverseGraph
 ) -> None:
-    from eve_courier_optimizer.domain import ActionKind, PlannedAction
-
     cargo = RoutableContract.resolve(
         make_contract(now, 1, 102, 101, volume=10, collateral=10, reward=50), 2, 1
     )
@@ -319,3 +332,28 @@ def test_expiring_pickup_can_precede_a_delivery_at_the_same_station(
     assert answer.visits[0] == PlannedAction(ActionKind.PICKUP, 2)
     replay = simulate_and_verify(problem, tiny_graph, answer.visits, answer.selected_contract_ids)
     assert replay.report.valid and replay.total_reward_units == 150
+
+
+@native
+def test_shortening_keeps_the_manifest_and_respects_the_budget(
+    now: datetime, tiny_graph: UniverseGraph
+) -> None:
+    problem = RouteProblem.from_snapshot(
+        make_snapshot(now, *(make_contract(now, i, 101, 103, volume=40) for i in (1, 2, 3))),
+        tiny_graph,
+        constraints(now, horizon=100),
+    )
+    separate_trips = tuple(
+        PlannedAction(action, cid)
+        for cid in (1, 2)
+        for action in (ActionKind.PICKUP, ActionKind.DELIVERY)
+    )
+    incumbent = VerifiedRoute.verify(problem, tiny_graph, separate_trips, (1, 2))
+    assert incumbent.simulation.finish_seconds == 84
+    engine = NativeSearch.prepare(problem, tiny_graph)
+    assert engine is not None
+    assert engine.shorten(incumbent, 0) == (incumbent, False)
+    shorter, complete = engine.shorten(incumbent, 1)
+    assert complete and shorter.simulation.finish_seconds == 44
+    assert shorter.selected_contract_ids == incumbent.selected_contract_ids
+    assert shorter.quality[0] == incumbent.quality[0]

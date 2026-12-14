@@ -1,5 +1,6 @@
 #include "problem.hpp"
 #include <bit>
+#include <limits>
 #include <numeric>
 
 namespace courier {
@@ -32,7 +33,7 @@ class Search {
     std::array<int, 2 * slots> path{};
     std::array<Amount, slots> accepted{};
     std::uint64_t query = 0, states = 0;
-    int jumpLimit = 0, length = 0;
+    int jumpLimit = 0, jumpsUsed = 0, length = 0;
     Amount best;
     std::optional<Route> route;
 
@@ -88,7 +89,8 @@ class Search {
         }
         if (!waiting && !aboard) {
             length = depth;
-            return jumps + p.home(here) <= jumpLimit;
+            jumpsUsed = jumps + p.home(here);
+            return jumpsUsed <= jumpLimit;
         }
         if (dominated(here, waiting, aboard, jumps) ||
             !reachable(here, waiting, aboard, jumpLimit - jumps))
@@ -141,7 +143,7 @@ class Search {
         return false;
     }
 
-    bool fits(int count, int finalCount) {
+    bool fits(int count, int finalCount, int maxJumps = std::numeric_limits<int>::max()) {
         if (++query % 512 == 0) checkTime();
         deliveries.fill(0);
         Mask aboard = 0;
@@ -163,7 +165,7 @@ class Search {
         }
         Amount available = p.horizon - Amount(stops) * p.service;
         if (available < 0) return false;
-        jumpLimit = int(available / p.jump);
+        jumpLimit = std::min(maxJumps, int(available / p.jump));
         Mask waiting = ((1u << count) - 1) ^ aboard;
         if (timed) return visit<true>(0, waiting, aboard, p.initialLoad, p.reserved, 0, 0, 0);
         return visit<false>(0, waiting, aboard, p.initialLoad, p.reserved, 0, 0, 0);
@@ -215,6 +217,31 @@ class Search {
         : p(problem), end(deadline(seconds)), cacheBits(p.jobs.size() <= 10 ? 12 : 16),
           cache(1 << cacheBits), best(floor) {}
 
+    // Service time is fixed for the winner. Each successful search removes at least one jump.
+    Refinement shorten(const std::vector<int>& selected, int jumps) {
+        if (p.mandatory + selected.size() > slots) return {false, std::nullopt};
+        int count = p.mandatory;
+        std::iota(forced.begin(), forced.begin() + count, 0);
+        int previous = count - 1;
+        for (int index : selected) {
+            if (index <= previous || index >= int(p.jobs.size()))
+                throw std::invalid_argument("invalid fixed job selection");
+            forced[count++] = index;
+            previous = index;
+        }
+        try {
+            while (jumps > 0) {
+                checkTime();
+                if (!fits(count, count, jumps - 1)) break;
+                route.emplace(path.begin(), path.begin() + length);
+                jumps = jumpsUsed;
+            }
+            return {true, route};
+        } catch (const Interrupted&) {
+            return {false, route};
+        }
+    }
+
     Result run() {
         bool complete = false;
         try {
@@ -236,6 +263,10 @@ class Search {
     }
 };
 } // namespace
+
+Refinement Problem::shorten(const std::vector<int>& selected, int jumps, double seconds) const {
+    return Search(*this, -1, seconds).shorten(selected, jumps);
+}
 
 Result Problem::exact(Amount floor, double seconds) const {
     if (floor < -1 || floor > (Amount{1} << 62))

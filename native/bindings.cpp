@@ -59,6 +59,7 @@ PYBIND11_MODULE(_native, module) {
                       bool>(),
              Release())
         .def("exact", &Problem::exact, Release())
+        .def("shorten", &Problem::shorten, Release())
         .def("construct", &Problem::construct, Release())
         .def("repair", &Problem::repair, Release());
 }

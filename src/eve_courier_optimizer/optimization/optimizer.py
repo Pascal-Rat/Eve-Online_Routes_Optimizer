@@ -66,7 +66,7 @@ class RouteOptimizer:
             self._search_events(search, budget, cuts)
         if search.reward_proven and not budget.expired():
             if self.config.minimize_finish_time_after_proof:
-                self._shorten(search, budget)
+                self._shorten(search, budget, builder)
             self._check_reference(search, budget)
         search.wall_time_seconds = time.perf_counter() - started
         return certify(p, search)
@@ -196,19 +196,27 @@ class RouteOptimizer:
                 else integer_upper_bound(solver.best_objective_bound)
             )
 
-    def _shorten(self, search: SearchEvidence, budget: SearchBudget) -> None:
+    def _shorten(
+        self, search: SearchEvidence, budget: SearchBudget, builder: route_insertion.RouteBuilder
+    ) -> None:
         """Only reorder the winning contracts. Duration never changes the reward proof."""
         assert search.incumbent is not None
         if self.progress:
             self.progress("Reward proven. Checking for a shorter route")
+        phase = SearchBudget(budget.remaining(self.config.secondary_time_seconds))
+        if builder.native is not None:
+            shorter, complete = builder.native.shorten(search.incumbent, phase.remaining(0.25))
+            search.consider(shorter)
+            if complete or phase.expired():
+                return
         reduced = self.problem.restrict_contracts(search.incumbent.selected_contract_ids)
         route = pickup_delivery.PickupDeliveryModel(reduced)
         for selected in route.contract_is_selected.values():
             route.model.add(selected == 1)
         route.model.minimize(route.finish_time_seconds)
-        if budget.expired():
+        if phase.expired():
             return
-        solver = self.config.solver(seconds=budget.remaining(self.config.secondary_time_seconds))
+        solver = self.config.solver(seconds=phase.remaining())
         status = solver.solve(route.model)
         search.record(solver)
         if status in (cp_model.INFEASIBLE, cp_model.MODEL_INVALID):

@@ -235,7 +235,7 @@ def test_seed_reward_proof_still_refines_duration(
 def test_duration_search_cannot_replace_a_faster_verified_incumbent(
     now: datetime, tiny_graph: UniverseGraph, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-
+    monkeypatch.setattr("eve_courier_optimizer.backend.engine", None)
     problem = RouteProblem.from_snapshot(
         make_snapshot(
             now,
