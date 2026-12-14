@@ -149,6 +149,10 @@ def test_bound_event_can_close_proof_without_a_solver_solution(
     monkeypatch.setattr(cp_model.CpSolver, "solve", interrupted)
     if stage == "master":
         monkeypatch.setattr(
+            "eve_courier_optimizer.optimization.search.locked_loop.solve_loop",
+            Mock(return_value=None),
+        )
+        monkeypatch.setattr(
             "eve_courier_optimizer.optimization.search.haul_batches.solve_batches",
             Mock(return_value=None),
         )
@@ -162,7 +166,8 @@ def test_bound_event_can_close_proof_without_a_solver_solution(
     assert result.certificate.status is ProofStatus.PROVEN_OPTIMAL
     assert result.certificate.feasibility_verified
     if stage == "batch":
-        assert result.certificate.system_relaxation_status == "BATCH_UNKNOWN"
+        assert result.certificate.solver_status == "BATCH_OPTIMAL"
+        assert result.certificate.system_relaxation_status is None
     elif stage == "master":
         assert result.certificate.system_relaxation_status == "UNKNOWN"
     else:

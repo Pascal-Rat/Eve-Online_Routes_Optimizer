@@ -331,75 +331,45 @@ def _proof_exit(arguments: argparse.Namespace, status: ProofStatus, untruncated:
     return 0
 
 
-def _print_solve_summary(result_path: Path, result_status: ProofStatus, result: object) -> None:
-    del result  # Kept as a small boundary for future richer terminal rendering.
-    print(f"plan: {result_status.value} -> {result_path}")
-
-
-def _run_solve(arguments: argparse.Namespace, graph: UniverseGraph) -> int:
+def _run_plan(arguments: argparse.Namespace, graph: UniverseGraph) -> int:
     snapshot = read_snapshot(arguments.snapshot)
-    constraints = _constraints(graph, arguments, snapshot)
     planner = CourierPlanner(graph, EsiClient())
-    plan = planner.solve(
-        snapshot,
-        constraints,
-        max_candidates=arguments.max_candidates,
-        solver_config=_solver_config(arguments),
-    )
-    problem, result = plan.problem, plan.result
-    write_solve_result(arguments.output, result, problem)
-    if arguments.state_output is not None and result.certificate.feasibility_verified:
+    config = _solver_config(arguments)
+    state = read_trip(arguments.state) if arguments.handler == "replan" else None
+    if state is None:
+        plan = planner.solve(
+            snapshot,
+            _constraints(graph, arguments, snapshot),
+            max_candidates=arguments.max_candidates,
+            solver_config=config,
+        )
+    else:
+        plan = planner.replan(
+            snapshot,
+            state,
+            at=None
+            if arguments.planning_time == "snapshot"
+            else _parse_time(arguments.planning_time),
+            max_candidates=arguments.max_candidates,
+            solver_config=config,
+        )
+    cert = plan.result.certificate
+    write_solve_result(arguments.output, plan.result, plan.problem)
+    if arguments.state_output is not None and cert.feasibility_verified:
         departure = (
-            _parse_time("now") if arguments.planning_time == "now" else constraints.snapshot_time
+            _parse_time("now")
+            if arguments.planning_time == "now"
+            else plan.problem.constraints.snapshot_time
         )
-        state = planner.arm(plan, at=departure)
-        write_trip(arguments.state_output, state)
-    _print_solve_summary(arguments.output, result.certificate.status, result)
-    if result.certificate.objective_units is not None:
+        write_trip(arguments.state_output, planner.arm(plan, at=departure, previous=state))
+    print(f"plan: {cert.status.value} -> {arguments.output}")
+    if cert.objective_units is not None and cert.best_bound_units is not None:
         print(
-            f"reward={isk_units_to_decimal(result.certificate.objective_units)} ISK "
-            f"bound={isk_units_to_decimal(result.certificate.best_bound_units or 0)} ISK "
-            f"gap={result.certificate.relative_gap or 0:.6%} "
-            f"scope_untruncated={result.certificate.scope_untruncated}"
+            f"reward={isk_units_to_decimal(cert.objective_units)} ISK "
+            f"bound={isk_units_to_decimal(cert.best_bound_units)} ISK "
+            f"gap={cert.relative_gap or 0:.6%} scope_untruncated={cert.scope_untruncated}"
         )
-    return _proof_exit(
-        arguments,
-        result.certificate.status,
-        result.certificate.scope_untruncated,
-    )
-
-
-def _run_replan(arguments: argparse.Namespace, graph: UniverseGraph) -> int:
-    snapshot = read_snapshot(arguments.snapshot)
-    state = read_trip(arguments.state)
-    planner = CourierPlanner(graph, EsiClient())
-    at = None if arguments.planning_time == "snapshot" else _parse_time(arguments.planning_time)
-    plan = planner.replan(
-        snapshot,
-        state,
-        at=at,
-        max_candidates=arguments.max_candidates,
-        solver_config=_solver_config(arguments),
-    )
-    problem, result = plan.problem, plan.result
-    write_solve_result(arguments.output, result, problem)
-    if arguments.state_output is not None and result.certificate.feasibility_verified:
-        next_state = planner.arm(
-            plan,
-            at=(
-                _parse_time("now")
-                if arguments.planning_time == "now"
-                else problem.constraints.snapshot_time
-            ),
-            previous=state,
-        )
-        write_trip(arguments.state_output, next_state)
-    _print_solve_summary(arguments.output, result.certificate.status, result)
-    return _proof_exit(
-        arguments,
-        result.certificate.status,
-        result.certificate.scope_untruncated,
-    )
+    return _proof_exit(arguments, cert.status, cert.scope_untruncated)
 
 
 def _run_advance(arguments: argparse.Namespace, graph: UniverseGraph) -> int:
@@ -479,23 +449,20 @@ def build_parser() -> argparse.ArgumentParser:
     rank.set_defaults(handler="rank")
 
     solve = subparsers.add_parser("solve", help="exact interleaved pickup/dropoff optimization")
-    solve.add_argument("--snapshot", type=Path, required=True)
-    solve.add_argument("--output", type=Path, required=True)
-    solve.add_argument("--state-output", type=Path)
     _add_planning_arguments(solve)
-    _add_solver_arguments(solve)
     solve.set_defaults(handler="solve")
 
     replan = subparsers.add_parser("replan", help="solve again with mandatory live commitments")
-    replan.add_argument("--snapshot", type=Path, required=True)
     replan.add_argument("--state", type=Path, required=True)
-    replan.add_argument("--output", type=Path, required=True)
-    replan.add_argument("--state-output", type=Path)
     replan.add_argument("--max-candidates", type=int)
     replan.add_argument(
         "--planning-time", default="snapshot", help="snapshot, now, or ISO timestamp"
     )
-    _add_solver_arguments(replan)
+    for command in (solve, replan):
+        command.add_argument("--snapshot", type=Path, required=True)
+        command.add_argument("--output", type=Path, required=True)
+        command.add_argument("--state-output", type=Path)
+        _add_solver_arguments(command)
     replan.set_defaults(handler="replan")
 
     advance = subparsers.add_parser(
@@ -572,10 +539,8 @@ def main(argv: list[str] | None = None) -> int:
                 return _run_scan(arguments, graph)
             if arguments.handler == "rank":
                 return _run_rank(arguments, graph)
-            if arguments.handler == "solve":
-                return _run_solve(arguments, graph)
-            if arguments.handler == "replan":
-                return _run_replan(arguments, graph)
+            if arguments.handler in {"solve", "replan"}:
+                return _run_plan(arguments, graph)
             if arguments.handler == "advance":
                 return _run_advance(arguments, graph)
             if arguments.handler == "extend":

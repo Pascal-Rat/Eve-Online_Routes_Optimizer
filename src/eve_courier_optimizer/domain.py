@@ -624,11 +624,7 @@ class OptimalityCertificate:
     system_relaxation_systems: int = 0
     incompatibility_pairs: int = 0
     incompatibility_cliques: int = 0
-    decomposition_status: str | None = None
-    decomposition_iterations: int = 0
-    decomposition_learned_cuts: int = 0
-    decomposition_subproblem_wall_time_seconds: float = 0.0
-    decomposition_proof_closed: bool = False
+    compact_search_seconds: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)

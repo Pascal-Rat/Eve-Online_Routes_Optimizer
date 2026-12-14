@@ -68,13 +68,12 @@ def solve_result_to_dict(result: SolveResult, problem: RouteProblem) -> PlanPayl
                 "system_relaxation_systems": certificate.system_relaxation_systems,
                 "incompatibility_pairs": certificate.incompatibility_pairs,
                 "incompatibility_cliques": certificate.incompatibility_cliques,
-                "decomposition_status": certificate.decomposition_status,
-                "decomposition_iterations": certificate.decomposition_iterations,
-                "decomposition_learned_cuts": certificate.decomposition_learned_cuts,
-                "decomposition_subproblem_wall_time_seconds": (
-                    certificate.decomposition_subproblem_wall_time_seconds
-                ),
-                "decomposition_proof_closed": certificate.decomposition_proof_closed,
+                # Retired diagnostics remain in version 3 for existing readers.
+                "decomposition_status": None,
+                "decomposition_iterations": 0,
+                "decomposition_learned_cuts": 0,
+                "decomposition_subproblem_wall_time_seconds": 0.0,
+                "decomposition_proof_closed": False,
             },
             "claim": certificate.claim,
         },

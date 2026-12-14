@@ -26,23 +26,6 @@ class SelectionCuts:
     cliques: tuple[tuple[int, ...], ...]
 
 
-@dataclass(frozen=True, slots=True)
-class SubsetRewardCut:
-    """A certified optional-reward ceiling on a subset of the original candidate pool."""
-
-    terms: tuple[tuple[int, int], ...]
-    upper_bound_units: int
-
-
-def add_subset_reward_cut(
-    model: cp_model.CpModel,
-    selected: dict[int, cp_model.IntVar],
-    cut: SubsetRewardCut,
-) -> None:
-    """Projection onto this subset preserves feasibility; its exact ceiling applies globally."""
-    model.add(sum(reward * selected[cid] for cid, reward in cut.terms) <= cut.upper_bound_units)
-
-
 def add_selection_cuts(
     model: cp_model.CpModel,
     selected: dict[int, cp_model.IntVar],
@@ -72,8 +55,8 @@ class RewardBoundRecorder:
 
     An UNKNOWN response can contain a default zero if stopped before search initialization.
     Only an actual bound callback certifies progress in that case. OR-Tools serializes these
-    callbacks under its response-manager mutex. Use a fresh recorder for each reward solve;
-    duration minimization and fixed-selection feasibility have different bound meanings.
+    callbacks under its response-manager mutex. Use a fresh recorder for each reward solve.
+    Duration minimization uses a different objective.
     """
 
     upper_bound_units: int | None = None
@@ -91,6 +74,13 @@ class _ResourceWorkSpec:
     capacity: int
     resource: str
     threshold: int | None = None
+
+    def load(self, job: RoutableContract) -> int:
+        if self.resource == "volume":
+            return self.demand(job.volume_units)
+        if self.resource == "collateral":
+            return self.demand(job.collateral_units)
+        return 1
 
     def demand(self, value: int) -> int:
         return value if self.threshold is None else int(value > self.threshold)
@@ -149,47 +139,11 @@ def add_resource_crossing_bounds(
     c = problem.constraints
     if any(d != problem.jump_matrix.get((b, a)) for (a, b), d in problem.jump_matrix.items()):
         return ()
-    # Capacity and (optional selection ID, transformed demand, source, destination).
-    resources: list[tuple[int, tuple[tuple[int | None, int, int, int], ...]]] = []
+    resources = _transport_demands(problem)
     systems = {c.start_system_id, *c.required_system_ids}
-    for spec in _resource_work_specs(problem):
-        if spec.capacity <= 0:
-            continue
-        shipments: list[tuple[int | None, int, int, int]] = []
-        for item in problem.contracts:
-            value = (
-                item.volume_units
-                if spec.resource == "volume"
-                else item.collateral_units
-                if spec.resource == "collateral"
-                else 1
-            )
-            shipments.append(
-                (
-                    item.contract_id,
-                    spec.demand(value),
-                    item.origin_system_id,
-                    item.destination_system_id,
-                )
-            )
-        for active in problem.active_shipments:
-            item = active.contract
-            value = (
-                item.volume_units
-                if spec.resource == "volume"
-                else item.collateral_units
-                if spec.resource == "collateral"
-                else 1
-            )
-            origin = (
-                c.start_system_id
-                if active.picked or spec.resource == "collateral"
-                else item.origin_system_id
-            )
-            shipments.append((None, spec.demand(value), origin, item.destination_system_id))
+    for _, shipments in resources:
         for _, _, source, destination in shipments:
             systems.update((source, destination))
-        resources.append((spec.capacity, tuple(shipments)))
     if not resources:
         return ()
     if c.terminal_system_id is not None:
@@ -295,6 +249,33 @@ def _resource_work_specs(problem: RouteProblem) -> list[_ResourceWorkSpec]:
     return capacity_specs
 
 
+# Optional contract ID (None means mandatory), demand, origin and destination.
+type _Shipment = tuple[int | None, int, int, int]
+
+
+def _transport_demands(problem: RouteProblem) -> list[tuple[int, list[_Shipment]]]:
+    """Crossing counts and distance bounds must charge the same loads over the same legs."""
+    resources: list[tuple[int, list[_Shipment]]] = []
+    for spec in _resource_work_specs(problem):
+        if spec.capacity <= 0:
+            continue
+        shipments: list[_Shipment] = [
+            (j.contract_id, spec.load(j), j.origin_system_id, j.destination_system_id)
+            for j in problem.contracts
+        ]
+        for active in problem.active_shipments:
+            item = active.contract
+            # Collateral is reserved from departure even before a mandatory pickup.
+            origin = (
+                problem.constraints.start_system_id
+                if active.picked or spec.resource == "collateral"
+                else item.origin_system_id
+            )
+            shipments.append((None, spec.load(item), origin, item.destination_system_id))
+        resources.append((spec.capacity, shipments))
+    return resources
+
+
 def add_resource_work_bounds(
     model: cp_model.CpModel,
     problem: RouteProblem,
@@ -327,45 +308,7 @@ def add_resource_work_bounds(
     count = 0
     seen: set[tuple[tuple[int, ...], int]] = set()
     ids = tuple(selected)
-    for spec in _resource_work_specs(problem):
-        capacity, resource = spec.capacity, spec.resource
-        if capacity <= 0:
-            continue
-        # (selection ID, demand, source, destination); None denotes a mandatory shipment.
-        shipments: list[tuple[int | None, int, int, int]] = []
-        for item in problem.contracts:
-            demand = (
-                item.volume_units
-                if resource == "volume"
-                else item.collateral_units
-                if resource == "collateral"
-                else 1
-            )
-            demand = spec.demand(demand)
-            shipments.append(
-                (
-                    item.contract_id,
-                    demand,
-                    item.origin_system_id,
-                    item.destination_system_id,
-                )
-            )
-        for active in problem.active_shipments:
-            item = active.contract
-            demand = (
-                item.volume_units
-                if resource == "volume"
-                else item.collateral_units
-                if resource == "collateral"
-                else 1
-            )
-            origin = (
-                c.start_system_id
-                if active.picked or resource == "collateral"
-                else item.origin_system_id
-            )
-            demand = spec.demand(demand)
-            shipments.append((None, demand, origin, item.destination_system_id))
+    for capacity, shipments in _transport_demands(problem):
         divisor = math.gcd(capacity, *(row[1] for row in shipments))
         scaled_capacity = capacity // divisor
         # Direct metric transport work also applies to fully open routes.
@@ -556,29 +499,16 @@ def build_selection_cuts(problem: RouteProblem) -> SelectionCuts:
     """Derive pair and clique incompatibilities from optimistic necessary conditions."""
 
     constraints = problem.constraints
-    contract_ids = tuple(contract.contract_id for contract in problem.contracts)
-    contract_by_id = {contract.contract_id: contract for contract in problem.contracts}
-    active_collateral_units = problem.initial_collateral_units
-    incompatible_contract_pairs: list[tuple[int, int]] = []
-    for first_id, second_id in combinations(contract_ids, 2):
-        collateral_conflict = False
-        if constraints.collateral_mode is CollateralMode.LOCKED:
-            collateral_conflict = (
-                active_collateral_units
-                + contract_by_id[first_id].collateral_units
-                + contract_by_id[second_id].collateral_units
-                > constraints.collateral_budget_units
-            )
-        minimum_seconds = _pair_minimum_seconds(
-            problem,
-            contract_by_id[first_id],
-            contract_by_id[second_id],
-        )
-        time_conflict = minimum_seconds is None or minimum_seconds > constraints.horizon_seconds
-        if collateral_conflict or time_conflict:
-            incompatible_contract_pairs.append((first_id, second_id))
-    incompatible_pairs = tuple(incompatible_contract_pairs)
-    return SelectionCuts(
-        pairs=incompatible_pairs,
-        cliques=_greedy_cliques(contract_ids, incompatible_pairs),
-    )
+    available = constraints.collateral_budget_units - problem.initial_collateral_units
+    locked = constraints.collateral_mode is CollateralMode.LOCKED
+    conflicts: list[tuple[int, int]] = []
+    for first, second in combinations(problem.contracts, 2):
+        if locked and first.collateral_units + second.collateral_units > available:
+            conflicts.append((first.contract_id, second.contract_id))
+            continue
+        minimum = _pair_minimum_seconds(problem, first, second)
+        if minimum is None or minimum > constraints.horizon_seconds:
+            conflicts.append((first.contract_id, second.contract_id))
+    pairs = tuple(conflicts)
+    ids = tuple(j.contract_id for j in problem.contracts)
+    return SelectionCuts(pairs, _greedy_cliques(ids, pairs))

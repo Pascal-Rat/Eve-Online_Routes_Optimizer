@@ -10,7 +10,6 @@ from ortools.sat.python import cp_model
 
 from eve_courier_optimizer.domain import ActiveShipment, CollateralMode, TravelTimeModel
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
-from eve_courier_optimizer.optimization.search.contract_selection import ContractSelectionSearch
 from eve_courier_optimizer.optimization.search.haul_batches import solve_batches
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
@@ -118,7 +117,7 @@ def test_dense_batch_proof_avoids_full_event_model(
         p, tiny_graph, config=SolverConfig(minimize_finish_time_after_proof=False)
     ).solve()
     assert result.certificate.status.value == "proven_optimal"
-    assert result.certificate.decomposition_status == "batch_bound_matched"
+    assert result.certificate.solver_status == "BATCH_OPTIMAL"
     assert result.certificate.feasibility_verified and result.certificate.scope_untruncated
 
 
@@ -160,11 +159,9 @@ def test_batch_witness_and_ceiling_survive_unknown_master(
         "eve_courier_optimizer.optimization.models.system_tour.SystemTourModel.solve",
         Mock(return_value=SystemRewardBound("UNKNOWN", None, None, 0.0, 0, 0, 2)),
     )
-    result = ContractSelectionSearch(p, tiny_graph, SolverConfig()).run()
-    assert result.incumbent is not None and result.incumbent.simulation.report.valid
-    assert (
-        result.master_result is not None
-        and result.master_result.upper_bound_units == partial.upper_bound_units
-    )
-    assert result.learned_reward_cuts[0].upper_bound_units == partial.upper_bound_units
-    assert not result.proven_infeasible and result.status_name == "master_unknown"
+    monkeypatch.setattr(RouteOptimizer, "_search_events", Mock())
+    result = RouteOptimizer(p, tiny_graph, config=SolverConfig(max_time_seconds=1)).solve()
+    assert result.certificate.feasibility_verified
+    assert result.certificate.best_bound_units == partial.upper_bound_units
+    assert result.total_reward_units == partial.objective_units
+    assert result.certificate.status.value == "feasible_not_proven"

@@ -12,13 +12,13 @@ from eve_courier_optimizer.optimization.models.selection_bounds import (
     RewardBoundRecorder,
     integer_upper_bound,
 )
-from eve_courier_optimizer.optimization.search.subset_search import SubsetSearchResult
+from eve_courier_optimizer.optimization.search import SearchResult
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 
 
 def solve_batches(
     problem: RouteProblem, *, max_time_seconds: float, random_seed: int = 0
-) -> SubsetSearchResult | None:
+) -> SearchResult | None:
     """Return None outside the exact batch normal form; preserve the full optional pool.
 
     With one distinct origin/destination pair, locked collateral and nonbinding deadlines,
@@ -108,7 +108,7 @@ def solve_batches(
     model.maximize(reward)
     remaining = max_time_seconds - (time.perf_counter() - started)
     if model.validate() or remaining <= 0:
-        return SubsetSearchResult(None, None, (), (), False, 0, time.perf_counter() - started)
+        return SearchResult(None, None, (), (), False, 0, time.perf_counter() - started)
     cp = cp_model.CpSolver()
     cp.parameters.max_time_in_seconds = remaining
     cp.parameters.num_search_workers = 1
@@ -117,7 +117,7 @@ def solve_batches(
     cp.best_bound_callback = bounds
     status = cp.solve(model)
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-        return SubsetSearchResult(
+        return SearchResult(
             None,
             bounds.upper_bound_units if status == cp_model.UNKNOWN else None,
             (),
@@ -139,7 +139,7 @@ def solve_batches(
         if status == cp_model.OPTIMAL
         else max(objective, integer_upper_bound(cp.best_objective_bound))
     )
-    return SubsetSearchResult(
+    return SearchResult(
         objective,
         upper,
         tuple(visits),

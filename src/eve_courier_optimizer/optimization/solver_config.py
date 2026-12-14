@@ -8,9 +8,6 @@ from dataclasses import dataclass
 
 from ortools.sat.python import cp_model
 
-# Reserve a bounded route-neighborhood phase inside the overall solve budget.
-INCUMBENT_DIVERSIFICATION_SECONDS = 1.0
-
 
 class SearchBudget:
     """One monotonic, cooperative deadline shared by setup, search and refinement."""
@@ -36,21 +33,12 @@ class SolverConfig:
     secondary_time_seconds: float = 30.0
     independent_reference_limit: int = 10
     relaxation_time_seconds: float = 10.0
-    decomposition_time_seconds: float = 20.0
-    decomposition_subproblem_time_seconds: float = 2.0
-    decomposition_max_iterations: int = 8
 
     def __post_init__(self) -> None:
         for name, value, allow_zero in (
             ("max_time_seconds", self.max_time_seconds, False),
             ("secondary_time_seconds", self.secondary_time_seconds, False),
             ("relaxation_time_seconds", self.relaxation_time_seconds, True),
-            ("decomposition_time_seconds", self.decomposition_time_seconds, True),
-            (
-                "decomposition_subproblem_time_seconds",
-                self.decomposition_subproblem_time_seconds,
-                False,
-            ),
         ):
             if value is None:
                 continue
@@ -61,8 +49,6 @@ class SolverConfig:
             raise ValueError("num_workers must be positive")
         if self.independent_reference_limit < 0:
             raise ValueError("independent_reference_limit cannot be negative")
-        if self.decomposition_max_iterations <= 0:
-            raise ValueError("decomposition_max_iterations must be positive")
 
     def solver(
         self, *, seconds: float | None = None, workers: int | None = None

@@ -1,0 +1,69 @@
+"""Common provenance, solver observations and append-only output for benchmark runners."""
+
+import hashlib
+import json
+import platform
+from dataclasses import asdict
+from importlib.metadata import version
+from pathlib import Path
+
+import eve_courier_optimizer
+from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
+from eve_courier_optimizer.optimization.search.locked_loop import native_solver
+from eve_courier_optimizer.routing.route_problem import RouteProblem
+from eve_courier_optimizer.routing.universe import UniverseGraph
+
+
+def metadata(runner: str) -> dict[str, object]:
+    root = Path(eve_courier_optimizer.__file__).parent
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        if path.suffix in {".py", ".cpp"}:
+            digest.update(str(path.relative_to(root)).encode() + b"\0" + path.read_bytes())
+    return dict(
+        python=platform.python_version(),
+        ortools=version("ortools"),
+        native_loop=native_solver is not None,
+        source_sha256=digest.hexdigest(),
+        runner_sha256=hashlib.sha256(Path(runner).read_bytes()).hexdigest(),
+    )
+
+
+def measure_solve(
+    graph: UniverseGraph, problem: RouteProblem, config: SolverConfig
+) -> dict[str, object]:
+    result = RouteOptimizer(problem, graph, config=config).solve()
+    c = result.certificate
+    return dict(
+        config=asdict(config),
+        workers=config.num_workers,
+        seconds=config.max_time_seconds,
+        eligible=len(problem.contracts),
+        fingerprint=c.problem_sha256,
+        scope_untruncated=c.scope_untruncated,
+        verified=c.feasibility_verified,
+        reward=c.objective_units,
+        bound=c.best_bound_units,
+        gap=c.relative_gap,
+        selected=len(result.selected_contract_ids),
+        selected_ids=result.selected_contract_ids,
+        finish_seconds=result.finish_seconds,
+        status=c.status.value,
+        solver=c.solver_name,
+        solver_status=c.solver_status,
+        solver_wall=c.wall_time_seconds,
+        master_status=c.system_relaxation_status,
+        master_wall=c.system_relaxation_wall_time_seconds,
+        compact_wall=c.compact_search_seconds,
+        branches=c.branches,
+        conflicts=c.conflicts,
+    )
+
+
+def emit(row: dict[str, object], output: Path | None) -> None:
+    encoded = json.dumps(row, sort_keys=True)
+    print(encoded, flush=True)
+    if output:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with output.open("a", encoding="utf-8") as stream:
+            stream.write(encoded + "\n")

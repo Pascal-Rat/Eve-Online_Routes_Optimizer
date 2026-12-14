@@ -160,7 +160,7 @@ def test_dense_exact_solve_records_and_uses_bound_strengthening(
     problem = RouteProblem.from_snapshot(
         make_snapshot(now, *contracts),
         tiny_graph,
-        constraints(now, horizon=100),
+        constraints(now, horizon=100, collateral=19),
     )
 
     result = RouteOptimizer(
@@ -174,17 +174,14 @@ def test_dense_exact_solve_records_and_uses_bound_strengthening(
     ).solve()
 
     assert result.certificate.status is ProofStatus.PROVEN_OPTIMAL
-    assert result.total_reward_units == 2_000
+    assert result.total_reward_units == 1_900
     assert result.certificate.system_relaxation_status == "OPTIMAL"
-    assert result.certificate.system_relaxation_bound_units == 2_000
+    assert result.certificate.system_relaxation_bound_units == 1_900
     assert result.certificate.system_relaxation_systems == 2
-    assert result.certificate.decomposition_status == "bound_matched"
-    assert result.certificate.decomposition_iterations == 1
-    assert result.certificate.decomposition_learned_cuts == 0
-    assert result.certificate.decomposition_proof_closed
+    assert result.certificate.solver_status == "MASTER_BOUND_MATCHED"
     payload = solve_result_to_dict(result, problem)
-    assert payload["certificate"]["bound_strengthening"]["system_relaxation_bound_units"] == 2_000
-    assert payload["certificate"]["bound_strengthening"]["decomposition_proof_closed"] is True
+    assert payload["certificate"]["bound_strengthening"]["system_relaxation_bound_units"] == 1_900
+    assert payload["certificate"]["bound_strengthening"]["decomposition_proof_closed"] is False
 
 
 def test_lifted_transform_preserves_every_small_integer_packing() -> None:

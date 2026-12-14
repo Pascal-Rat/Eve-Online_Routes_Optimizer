@@ -5,7 +5,7 @@ from typing import Never
 
 import pytest
 
-from eve_courier_optimizer.domain import PlannedVisit, ProofStatus
+from eve_courier_optimizer.domain import ProofStatus
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
 from eve_courier_optimizer.optimization.models.pickup_delivery import PickupDeliveryModel
 from eve_courier_optimizer.optimization.models.selection_bounds import SelectionCuts
@@ -93,10 +93,9 @@ def test_model_construction_consumes_the_remaining_search_allowance(
     def build(
         p: RouteProblem,
         *,
-        selection_hint: tuple[PlannedVisit, ...],
         selection_cuts: SelectionCuts,
     ) -> PickupDeliveryModel:
-        model = PickupDeliveryModel(p, selection_hint=selection_hint, selection_cuts=selection_cuts)
+        model = PickupDeliveryModel(p, selection_cuts=selection_cuts)
         clock[0] = 111
         return model
 
@@ -113,7 +112,7 @@ def test_model_construction_consumes_the_remaining_search_allowance(
     assert result.certificate.feasibility_verified and result.total_reward_units == 500
 
 
-def test_trivial_reward_proof_does_not_claim_decomposition_ran(
+def test_trivial_reward_proof_skips_other_searches(
     now: datetime, tiny_graph: UniverseGraph
 ) -> None:
     problem = RouteProblem.from_snapshot(
@@ -126,5 +125,5 @@ def test_trivial_reward_proof_does_not_claim_decomposition_ran(
     ).solve()
     assert result.certificate.status is ProofStatus.PROVEN_OPTIMAL
     assert result.certificate.solver_status == "TRIVIAL_BOUND_MATCHED"
-    assert not result.certificate.decomposition_proof_closed
+    assert result.certificate.compact_search_seconds == 0
     assert result.certificate.system_relaxation_status is None

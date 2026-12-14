@@ -67,13 +67,13 @@ export interface ElementIds {
   "#planner-form": HTMLElementTagNameMap["form"];
   "#proof-badge": HTMLElementTagNameMap["span"];
   "#proof-bound": HTMLElementTagNameMap["strong"];
-  "#proof-bound-strength-check": HTMLElementTagNameMap["span"];
   "#proof-card": HTMLElementTagNameMap["article"];
   "#proof-claim": HTMLElementTagNameMap["p"];
   "#proof-content": HTMLElementTagNameMap["div"];
   "#proof-empty": HTMLElementTagNameMap["div"];
   "#proof-feasible-check": HTMLElementTagNameMap["span"];
   "#proof-gap": HTMLElementTagNameMap["strong"];
+  "#proof-method": HTMLElementTagNameMap["p"];
   "#proof-objective": HTMLElementTagNameMap["strong"];
   "#proof-reference-check": HTMLElementTagNameMap["span"];
   "#proof-scope-check": HTMLElementTagNameMap["span"];

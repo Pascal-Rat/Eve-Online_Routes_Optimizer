@@ -24,8 +24,9 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install --upgrade pip
       - run: python -m pip install -e ".[dev]"
-      - run: ruff check src tools tests benchmarks
-      - run: ruff format --check src tools tests benchmarks
+      - run: python -c "from eve_courier_optimizer.optimization.search import _loop"
+      - run: ruff check setup.py src tools tests benchmarks
+      - run: ruff format --check setup.py src tools tests benchmarks
       - run: mypy src tools tests/python tests/support benchmarks
       - run: pyright src tools tests/python tests/support benchmarks
       - uses: actions/setup-node@v4

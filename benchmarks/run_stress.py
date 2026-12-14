@@ -3,17 +3,13 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
-import json
-import platform
 import random
 import time
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from importlib.metadata import version
 from pathlib import Path
 
-import eve_courier_optimizer
+from benchmarks import report
 from benchmarks.run_empire import FIXTURE, PROFILES, benchmark_constraints, load_empire_graph
 from eve_courier_optimizer.domain import (
     CollateralMode,
@@ -24,7 +20,7 @@ from eve_courier_optimizer.domain import (
     TravelTimeModel,
 )
 from eve_courier_optimizer.eve.snapshot_file import read_snapshot
-from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
+from eve_courier_optimizer.optimization import SolverConfig
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import Region, SdeMetadata, SolarSystem, UniverseGraph
 
@@ -125,59 +121,24 @@ def main() -> int:
         minimize_finish_time_after_proof=False,
         log_search_progress=args.log,
     )
-    source_root = Path(eve_courier_optimizer.__file__).parent
-    source_hash = hashlib.sha256()
-    for source in sorted(source_root.rglob("*.py")):
-        source_hash.update(str(source.relative_to(source_root)).encode() + b"\0")
-        source_hash.update(source.read_bytes())
-    runner_hash = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    metadata = report.metadata(__file__)
     for name in args.cases:
         start = time.perf_counter()
         graph, problem = prepare_case(name, seed=args.seed)
         preparation = time.perf_counter() - start
-        result = RouteOptimizer(
-            problem,
-            graph,
-            config=config,
-        ).solve()
-        c = result.certificate
-        row = dict(
-            case=name,
-            label=args.label,
-            seed=args.seed,
-            workers=args.workers,
-            python=platform.python_version(),
-            ortools=version("ortools"),
-            source_sha256=source_hash.hexdigest(),
-            runner_sha256=runner_hash,
-            config=asdict(config),
-            eligible=len(problem.contracts),
-            seconds=args.time_limit,
-            elapsed=time.perf_counter() - start,
-            preparation=preparation,
-            solver_wall=c.wall_time_seconds,
-            status=c.status.value,
-            reward=c.objective_units,
-            bound=c.best_bound_units,
-            gap=c.relative_gap,
-            selected=len(result.selected_contract_ids),
-            selected_ids=result.selected_contract_ids,
-            finish_seconds=result.finish_seconds,
-            verified=c.feasibility_verified,
-            fingerprint=c.problem_sha256,
-            master_status=c.system_relaxation_status,
-            master_wall=c.system_relaxation_wall_time_seconds,
-            decomposition=c.decomposition_status,
-            iterations=c.decomposition_iterations,
-            cuts=c.decomposition_learned_cuts,
-            oracle_wall=c.decomposition_subproblem_wall_time_seconds,
+        result = report.measure_solve(graph, problem, config)
+        report.emit(
+            {
+                **metadata,
+                **result,
+                "case": name,
+                "seed": args.seed,
+                "label": args.label,
+                "preparation": preparation,
+                "elapsed": time.perf_counter() - start,
+            },
+            args.output,
         )
-        encoded = json.dumps(row, sort_keys=True)
-        print(encoded, flush=True)
-        if args.output:
-            args.output.parent.mkdir(parents=True, exist_ok=True)
-            with args.output.open("a") as stream:
-                stream.write(encoded + "\n")
     return 0
 
 

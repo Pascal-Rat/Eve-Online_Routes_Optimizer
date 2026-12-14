@@ -19,7 +19,6 @@ from eve_courier_optimizer.domain import (
     TravelTimeModel,
 )
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
-from eve_courier_optimizer.optimization.search.contract_selection import ContractSelectionSearch
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from eve_courier_optimizer.verification.exhaustive_optimum import solve_exhaustively
@@ -205,22 +204,15 @@ def test_cargo_capacity_forces_delivery_before_next_pickup(
     ]
 
 
-@pytest.mark.parametrize("use_subset_search", [False, True])
-def test_decomposition_learns_higher_order_cargo_infeasibility(
+def test_event_search_handles_higher_order_cargo_infeasibility(
     now: datetime,
     tiny_graph: UniverseGraph,
     monkeypatch: pytest.MonkeyPatch,
-    use_subset_search: bool,
 ) -> None:
     monkeypatch.setattr(
         "eve_courier_optimizer.optimization.search.haul_batches.solve_batches",
         Mock(return_value=None),
     )
-    if not use_subset_search:
-        monkeypatch.setattr(
-            "eve_courier_optimizer.optimization.search.subset_search.solve_subset",
-            Mock(return_value=None),
-        )
     contracts = tuple(
         make_contract(
             now,
@@ -239,34 +231,14 @@ def test_decomposition_learns_higher_order_cargo_infeasibility(
         constraints(now, cargo=100, collateral=200, horizon=50),
     )
 
-    outcome = ContractSelectionSearch(
+    result = RouteOptimizer(
         problem,
         tiny_graph,
-        SolverConfig(
-            max_time_seconds=5,
-            num_workers=1,
-            minimize_finish_time_after_proof=False,
-            relaxation_time_seconds=1,
-            decomposition_time_seconds=3,
-            decomposition_subproblem_time_seconds=1,
-            decomposition_max_iterations=1,
-        ),
-    ).run()
-
-    if use_subset_search:
-        assert outcome.incumbent is not None and outcome.incumbent.simulation.report.valid
-        assert len(outcome.learned_reward_cuts) == 1
-        assert outcome.learned_reward_cuts[0].upper_bound_units == 2039
-        assert len(outcome.learned_infeasibility_cores) == 1
-        assert len(outcome.learned_infeasibility_cores[0]) == 3
-    else:
-        assert outcome.incumbent is None
-        assert len(outcome.learned_infeasibility_cores) == 1
-        assert len(outcome.learned_infeasibility_cores[0]) == 3
-    assert not outcome.proven_infeasible
-    assert outcome.status_name == "iteration_limit"
-    assert outcome.iteration_count == 1
-    assert outcome.selection_cuts.pairs == ()
+        config=SolverConfig(max_time_seconds=5, minimize_finish_time_after_proof=False),
+    ).solve()
+    assert result.certificate.feasibility_verified
+    assert result.total_reward_units == result.certificate.best_bound_units == 2039
+    assert result.selected_contract_ids == (19, 20)
 
 
 def test_active_picked_shipment_can_make_model_infeasible(

@@ -27,7 +27,7 @@ export function renderProof(plan) {
   const global = proven && cert.scope_untruncated;
   if (global) {
     badge.className = "proof-badge success";
-    badge.textContent = "Proven global optimal*";
+    badge.textContent = "Optimal for this snapshot";
   } else if (proven) {
     badge.className = "proof-badge warning";
     badge.textContent = "Optimal · truncated scope";
@@ -36,7 +36,7 @@ export function renderProof(plan) {
     badge.textContent = "Feasible · proof open";
   } else {
     badge.className = "proof-badge error";
-    badge.textContent = cert.status.replaceAll("_", " ");
+    badge.textContent = cert.status === "proven_infeasible" ? "No feasible route" : "Search unfinished";
   }
   $("#proof-objective").textContent = fmtISK(cert.objective_isk);
   $("#proof-bound").textContent = fmtISK(cert.best_bound_isk);
@@ -48,33 +48,25 @@ export function renderProof(plan) {
   if (eligible !== undefined && observed !== undefined) {
     $("#proof-scope-check").textContent += ` · ${fmtNumber(eligible)} eligible / ${fmtNumber(observed)} observed`;
   }
-  setCheck("#proof-feasible-check", cert.feasibility_verified, "Independent feasibility simulation passed", "Feasibility verification unavailable");
-  const refKnown = Boolean(cert.independent_reference_verified);
-  setCheck("#proof-reference-check", refKnown, "Independent small-case reference agreed", "Reference cross-check not applicable at this size");
-  const strengthening = cert.bound_strengthening || {};
-  const relaxationBound = strengthening.system_relaxation_bound_isk;
-  const relaxationStatus = strengthening.system_relaxation_status;
-  if (relaxationStatus) {
-    const strengthened = relaxationBound !== null && relaxationBound !== undefined;
-    const relaxationTime = Number(strengthening.system_relaxation_wall_time_seconds || 0).toFixed(2);
-    let details = strengthened
-      ? `System relaxation ${relaxationStatus.toLowerCase()}: ${fmtISK(relaxationBound)} ceiling across ${fmtNumber(strengthening.system_relaxation_systems || 0)} endpoint systems in ${relaxationTime} s; ${fmtNumber(strengthening.incompatibility_pairs || 0)} pair conflicts and ${fmtNumber(strengthening.incompatibility_cliques || 0)} clique cuts`
-      : `System relaxation ${relaxationStatus.toLowerCase()}; no additional ceiling was available before its prepass limit`;
-    if (strengthening.decomposition_status) {
-      const decompositionStatus = String(strengthening.decomposition_status).replaceAll("_", " ");
-      const iterations = fmtNumber(strengthening.decomposition_iterations || 0);
-      const learnedCuts = fmtNumber(strengthening.decomposition_learned_cuts || 0);
-      const exactTime = Number(strengthening.decomposition_subproblem_wall_time_seconds || 0).toFixed(2);
-      details += `; master-guided ${decompositionStatus}, ${iterations} iteration(s), ${learnedCuts} learned core cut(s), ${exactTime} s exact-subproblem time`;
-      if (strengthening.decomposition_proof_closed) {
-        details += "; reward ceiling matched an independently verified exact route";
-      }
-    }
-    setCheck("#proof-bound-strength-check", strengthened, details, details);
-  } else {
-    setCheck("#proof-bound-strength-check", true, "Bound prepass not needed for this small candidate set", "Bound prepass not needed for this small candidate set");
-  }
-  $("#proof-claim").textContent = cert.claim || "";
+  const verified = cert.feasibility_verified;
+  $("#proof-feasible-check").classList.toggle("hidden", !verified);
+  setCheck("#proof-feasible-check", verified, "Route replay passed", "");
+  $("#proof-reference-check").classList.toggle("hidden", !cert.independent_reference_verified);
+  setCheck("#proof-reference-check", cert.independent_reference_verified, "Exhaustive search agreed", "");
+  const explanations = {
+    proven_optimal: cert.scope_untruncated
+      ? "No other eligible combination pays more under these trip rules."
+      : "This route is best among the retained jobs. Remove the candidate cap to check all eligible jobs.",
+    feasible_not_proven: "You can fly this route under the recorded rules. More search time may find a higher reward or lower the ceiling.",
+    proven_infeasible: "No route satisfies all mandatory stops and commitments. Check the time limit for the trip, cargo and deadlines.",
+    unknown: "The search ended before it could verify a route. Try a longer search.",
+  };
+  $("#proof-claim").textContent = explanations[cert.status];
+  const ceiling = cert.bound_strengthening.system_relaxation_bound_isk;
+  $("#proof-method").textContent = ceiling === null
+    ? cert.solver_name
+    : `${cert.solver_name} · The system tour gave a reward ceiling of ${fmtISK(ceiling)}.`;
+
 }
 
 /** @param {import("./contracts").ExecutionPayload | null} execution */

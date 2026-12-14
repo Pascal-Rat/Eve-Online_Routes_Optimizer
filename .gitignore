@@ -23,3 +23,7 @@ replan*.json
 
 # JavaScript development tools
 node_modules/
+
+# Local native extension builds
+*.so
+*.pyd

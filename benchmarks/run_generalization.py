@@ -3,17 +3,12 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
-import json
-import platform
 import random
 import time
-from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
-from importlib.metadata import version
 from pathlib import Path
 
-import eve_courier_optimizer
+from benchmarks import report
 from benchmarks.run_stress import prepare_case
 from eve_courier_optimizer.domain import (
     ActiveShipment,
@@ -25,7 +20,7 @@ from eve_courier_optimizer.domain import (
     SecurityPolicy,
     TravelTimeModel,
 )
-from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
+from eve_courier_optimizer.optimization import SolverConfig
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import Region, SdeMetadata, SolarSystem, UniverseGraph
 
@@ -140,77 +135,43 @@ def main() -> int:
     parser.add_argument("--input-seeds", nargs="+", type=int, default=HOLDOUT_SEEDS)
     parser.add_argument("--solver-seed", type=int, default=29)
     parser.add_argument("--time-limit", type=float, default=12)
-    parser.add_argument("--decomposition-time", type=float, default=4)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--development", action="store_true")
-    parser.add_argument(
-        "--legacy-phase-budget",
-        action="store_true",
-        help="For pre-deadline revisions: event allowance = total minus decomposition",
-    )
     parser.add_argument("--label", default="candidate")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    seconds = (
-        args.time_limit - args.decomposition_time if args.legacy_phase_budget else args.time_limit
-    )
     config = SolverConfig(
-        max_time_seconds=seconds,
+        max_time_seconds=args.time_limit,
         num_workers=args.workers,
         random_seed=args.solver_seed,
-        decomposition_time_seconds=args.decomposition_time,
         minimize_finish_time_after_proof=False,
     )
-    source_root = Path(eve_courier_optimizer.__file__).parent
-    source_hash = hashlib.sha256()
-    for source in sorted(source_root.rglob("*.py")):
-        source_hash.update(
-            str(source.relative_to(source_root)).encode() + b"\0" + source.read_bytes()
-        )
+    metadata = report.metadata(__file__)
     cases = (
         (name, seed)
         for seed in args.input_seeds
         for name in (DEVELOPMENT_CASES if args.development else ("generated",))
     )
-    args.output.parent.mkdir(parents=True, exist_ok=True)
     for name, seed in cases:
         if args.development:
             graph, problem = prepare_case(name, seed=seed)
         else:
             name, graph, problem = prepare_generated_case(seed)
         start = time.perf_counter()
-        result = RouteOptimizer(problem, graph, config=config).solve()
-        elapsed = time.perf_counter() - start
-        c = result.certificate
-        row = dict(
-            case=name,
-            input_seed=seed,
-            solver_seed=args.solver_seed,
-            label=args.label,
-            python=platform.python_version(),
-            ortools=version("ortools"),
-            source_sha256=source_hash.hexdigest(),
-            runner_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-            config=asdict(config),
-            target_seconds=args.time_limit,
-            legacy_phase_budget=args.legacy_phase_budget,
-            fingerprint=c.problem_sha256,
-            eligible=len(problem.contracts),
-            elapsed=elapsed,
-            status=c.status.value,
-            reward=c.objective_units,
-            bound=c.best_bound_units,
-            verified=c.feasibility_verified,
-            master_wall=c.system_relaxation_wall_time_seconds,
-            decomposition=c.decomposition_status,
-            iterations=c.decomposition_iterations,
-            cuts=c.decomposition_learned_cuts,
-            oracle_wall=c.decomposition_subproblem_wall_time_seconds,
+        result = report.measure_solve(graph, problem, config)
+        report.emit(
+            {
+                **metadata,
+                **result,
+                "case": name,
+                "input_seed": seed,
+                "solver_seed": args.solver_seed,
+                "label": args.label,
+                "target_seconds": args.time_limit,
+                "elapsed": time.perf_counter() - start,
+            },
+            args.output,
         )
-        encoded = json.dumps(row, sort_keys=True)
-        print(encoded, flush=True)
-        with args.output.open("a", encoding="utf-8") as stream:
-            stream.write(encoded + "\n")
     return 0
 
 

@@ -741,7 +741,7 @@ def test_web_assets_are_packaged_as_external_csp_safe_resources() -> None:
     assert 'id="duration-minutes"' in html
     assert "Gate threat awareness" in html
     assert "0.5+ shown; raw ≥ 0.45" in html
-    assert "Bound strengthening" in html
+    assert "Reward ceiling" in html and "How was this checked?" in html
     assert "comma separated" not in html
     assert "security_bands" in javascript
     assert "threat_categories" in javascript

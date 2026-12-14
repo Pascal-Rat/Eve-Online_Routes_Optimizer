@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import random
 from collections.abc import Sized
 from dataclasses import replace
@@ -12,6 +13,7 @@ from ortools.sat.python import cp_model
 
 # OR-Tools 9.15 omits repeated-proto property types; these reads only require len().
 from eve_courier_optimizer.domain import (
+    ActionKind,
     ActiveShipment,
     CollateralMode,
     PlannedAction,
@@ -22,14 +24,7 @@ from eve_courier_optimizer.domain import (
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
 from eve_courier_optimizer.optimization.models.pickup_delivery import PickupDeliveryModel
 from eve_courier_optimizer.optimization.models.system_tour import SystemTourModel
-from eve_courier_optimizer.optimization.search import haul_batches
-from eve_courier_optimizer.optimization.search.contract_selection import ContractSelectionSearch
-from eve_courier_optimizer.optimization.search.fixed_contract_route import check_selection
-from eve_courier_optimizer.optimization.search.route_insertion import (
-    build_greedy_route_hint,
-    improve_incumbent,
-    insert_additional_contracts,
-)
+from eve_courier_optimizer.optimization.search.route_insertion import construct_incumbent, repair
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from eve_courier_optimizer.verification.exhaustive_optimum import solve_exhaustively
@@ -149,38 +144,6 @@ def test_asymmetric_metric_keeps_valid_reverse_transport(
     assert bound.upper_bound_units == optimum
 
 
-def test_portfolio_oracle_returns_a_proven_core_without_irrelevant_contracts(
-    now: datetime, tiny_graph: UniverseGraph
-) -> None:
-    problem = RouteProblem.from_snapshot(
-        make_snapshot(
-            now,
-            make_contract(now, 1, 101, 103, volume=60),
-            make_contract(now, 2, 101, 103, volume=60),
-            make_contract(now, 3, 101, 101, volume=1),
-        ),
-        tiny_graph,
-        constraints(now, horizon=50),
-    )
-    result = check_selection(
-        problem, tiny_graph, (1, 2, 3), SolverConfig(num_workers=4), max_time_seconds=2
-    )
-    assert result.status == cp_model.INFEASIBLE
-    assert result.infeasible_core_ids == (1, 2)
-    # Independently establish that neither conflicting literal may be removed from the cut.
-    for excluded in (1, 2):
-        subset = problem.restrict_contracts(
-            tuple(
-                contract.contract_id
-                for contract in problem.contracts
-                if contract.contract_id != excluded
-            )
-        )
-        assert solve_exhaustively(subset).objective_units == sum(
-            i.reward_units for i in subset.contracts
-        )
-
-
 @pytest.mark.parametrize("parcel_limit, expected_reward", [(None, 200), (1, 100)])
 def test_insertion_uses_shared_haul_and_respects_capacity(
     now: datetime, tiny_graph: UniverseGraph, parcel_limit: int | None, expected_reward: int
@@ -192,12 +155,9 @@ def test_insertion_uses_shared_haul_and_respects_capacity(
         tiny_graph,
         replace(constraints(now, horizon=50), max_simultaneous_contracts=parcel_limit),
     )
-    visits = build_greedy_route_hint(problem)
-    ids = tuple(sorted({v.contract_id for v in visits if isinstance(v, PlannedAction)}))
-    seed = simulate_and_verify(problem, tiny_graph, visits, ids)
-    assert seed.report.valid and seed.total_reward_units == 100
-    _, improved = insert_additional_contracts(problem, tiny_graph, visits, seed)
-    assert improved.report.valid and improved.total_reward_units == expected_reward
+    incumbent = construct_incumbent(problem, tiny_graph)
+    assert incumbent is not None
+    assert incumbent.simulation.report.valid and incumbent.quality[0] == expected_reward
 
 
 def test_complete_hints_are_feasible_with_waypoints_and_resources(
@@ -214,12 +174,9 @@ def test_complete_hints_are_feasible_with_waypoints_and_resources(
             max_simultaneous_contracts=1,
         ),
     )
-    visits = build_greedy_route_hint(problem)
-    ids = tuple(sorted({v.contract_id for v in visits if isinstance(v, PlannedAction)}))
-    simulation = simulate_and_verify(problem, tiny_graph, visits, ids)
-    assert simulation.report.valid
-    route = PickupDeliveryModel(problem, selection_hint=build_greedy_route_hint(problem))
-    incumbent = VerifiedRoute.verify(problem, tiny_graph, visits, ids)
+    incumbent = construct_incumbent(problem, tiny_graph)
+    assert incumbent is not None and incumbent.simulation.report.valid
+    route = PickupDeliveryModel(problem)
     route.install_incumbent(incumbent)
     master = SystemTourModel(problem)
     master.install_incumbent(incumbent)
@@ -265,7 +222,6 @@ def test_seed_reward_proof_still_refines_duration(
         tiny_graph,
         config=SolverConfig(
             max_time_seconds=5,
-            decomposition_time_seconds=0,
             secondary_time_seconds=2,
         ),
     ).solve()
@@ -279,9 +235,6 @@ def test_seed_reward_proof_still_refines_duration(
 def test_duration_search_cannot_replace_a_faster_verified_incumbent(
     now: datetime, tiny_graph: UniverseGraph, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from eve_courier_optimizer.domain import ActionKind
-    from eve_courier_optimizer.optimization.search.fixed_contract_route import SelectionCheck
-    from eve_courier_optimizer.optimization.search.route_insertion import construct_incumbent
 
     problem = RouteProblem.from_snapshot(
         make_snapshot(
@@ -300,68 +253,15 @@ def test_duration_search_cannot_replace_a_faster_verified_incumbent(
     )
     slower = simulate_and_verify(problem, tiny_graph, sequential, incumbent.selected_contract_ids)
     assert slower.report.valid and slower.finish_seconds == 84
-    refinement = SelectionCheck(
-        cp_model.FEASIBLE, "FEASIBLE", incumbent.selected_contract_ids, slower, (), 0.0, 0, 0
-    )
     monkeypatch.setattr(
-        "eve_courier_optimizer.optimization.search.fixed_contract_route.refine_selection",
-        Mock(return_value=refinement),
+        PickupDeliveryModel,
+        "extract",
+        Mock(return_value=(sequential, incumbent.selected_contract_ids)),
     )
-    result = RouteOptimizer(
-        problem,
-        tiny_graph,
-        config=SolverConfig(max_time_seconds=5, decomposition_time_seconds=0),
-    ).solve()
+    result = RouteOptimizer(problem, tiny_graph, config=SolverConfig(max_time_seconds=5)).solve()
     assert result.certificate.status is ProofStatus.PROVEN_OPTIMAL
     assert result.total_reward_units == incumbent.simulation.total_reward_units
     assert result.finish_seconds == 44
-
-
-@pytest.mark.parametrize("closes_on_second_solve", [False, True])
-def test_feasible_master_selection_improves_master_without_false_proof(
-    now: datetime,
-    tiny_graph: UniverseGraph,
-    monkeypatch: pytest.MonkeyPatch,
-    closes_on_second_solve: bool,
-) -> None:
-    contracts = tuple(
-        make_contract(now, i + 1, 101, 103, volume=1, collateral=1, reward=100) for i in range(20)
-    )
-    problem = RouteProblem.from_snapshot(
-        make_snapshot(now, *contracts), tiny_graph, constraints(now, horizon=100)
-    )
-    # Preserve a real feasible master assignment but expose a deliberately unclosed ceiling.
-    from eve_courier_optimizer.optimization.models.system_tour import (
-        SystemRewardBound,
-        SystemTourModel,
-    )
-
-    original = SystemTourModel.solve
-
-    calls = 0
-
-    def bounded_master(
-        master: SystemTourModel, *, max_time_seconds: float, random_seed: int = 0
-    ) -> SystemRewardBound:
-        nonlocal calls
-        calls += 1
-        result = original(master, max_time_seconds=max_time_seconds, random_seed=random_seed)
-        assert result.objective_units is not None
-        if closes_on_second_solve and calls > 1:
-            return result
-        return replace(
-            result, status_name="FEASIBLE", upper_bound_units=result.objective_units + 100
-        )
-
-    monkeypatch.setattr(SystemTourModel, "solve", bounded_master)
-    monkeypatch.setattr(haul_batches, "solve_batches", Mock(return_value=None))
-    outcome = ContractSelectionSearch(
-        problem, tiny_graph, SolverConfig(minimize_finish_time_after_proof=False)
-    ).run()
-    assert outcome.status_name == ("bound_matched" if closes_on_second_solve else "incumbent_found")
-    assert outcome.iteration_count == 2
-    assert outcome.incumbent is not None and outcome.incumbent.simulation.report.valid
-    assert not outcome.learned_infeasibility_cores
 
 
 def test_reconstruction_replaces_blocking_choice_and_preserves_waypoints(
@@ -379,21 +279,47 @@ def test_reconstruction_replaces_blocking_choice_and_preserves_waypoints(
         tiny_graph,
         replace(constraints(now, horizon=80, collateral=100), required_system_ids=frozenset({2})),
     )
-    visits = build_greedy_route_hint(problem)
-    ids = tuple(sorted({v.contract_id for v in visits if isinstance(v, PlannedAction)}))
-    seed = simulate_and_verify(problem, tiny_graph, visits, ids)
-    _, old = insert_additional_contracts(problem, tiny_graph, visits, seed)
-    assert old.total_reward_units == 600
-    result, improved = improve_incumbent(
-        problem,
-        tiny_graph,
-        visits,
-        seed,
-        restart_visits=(PlannedWaypoint(2),),
+    visits = (
+        PlannedAction(ActionKind.PICKUP, 1),
+        PlannedAction(ActionKind.DELIVERY, 1),
+        PlannedWaypoint(2),
     )
-    assert improved.report.valid
-    assert improved.total_reward_units == 1000
-    assert {v.contract_id for v in result if isinstance(v, PlannedAction)} == {2, 3}
-    # A bad restart must never erase an already verified incumbent.
-    _, retained = improve_incumbent(problem, tiny_graph, visits, seed, restart_visits=())
-    assert retained == old
+    seed = VerifiedRoute.verify(problem, tiny_graph, visits, (1,))
+    assert seed.quality[0] == 600
+    improved = repair(problem, tiny_graph, seed, (2, 3), ceiling=1000, seed=1, deadline=math.inf)
+    assert improved and improved.quality[0] == 1000
+    assert improved.selected_contract_ids == (2, 3)
+    assert PlannedWaypoint(2) in improved.simulation.visits
+    assert repair(problem, tiny_graph, improved, (1,), ceiling=1100, seed=1, deadline=0) == improved
+
+
+@pytest.mark.parametrize("picked", [False, True])
+@pytest.mark.parametrize("mode", [CollateralMode.ROLLING, CollateralMode.LOCKED])
+def test_initial_route_honours_active_load_and_reuses_only_released_funds(
+    now: datetime, tiny_graph: UniverseGraph, picked: bool, mode: CollateralMode
+) -> None:
+    from eve_courier_optimizer.domain import RoutableContract
+
+    accepted = RoutableContract.resolve(
+        make_contract(now, 1, 102, 103, volume=80, collateral=100), 2, 3
+    )
+    shipment = ActiveShipment(accepted, deadline=now + timedelta(seconds=30), picked=picked)
+    job = make_contract(now, 2, 103, 101, volume=80, collateral=100)
+    p = RouteProblem.from_snapshot(
+        make_snapshot(now, job),
+        tiny_graph,
+        replace(
+            constraints(now, collateral=100, mode=mode, horizon=100), max_simultaneous_contracts=1
+        ),
+        active_shipments=(shipment,),
+    )
+    route = construct_incumbent(p, tiny_graph)
+    assert route is not None and route.simulation.report.valid
+    assert route.selected_contract_ids == ((2,) if mode == CollateralMode.ROLLING else ())
+    expected = [] if picked else [PlannedAction(ActionKind.PICKUP, 1)]
+    expected.append(PlannedAction(ActionKind.DELIVERY, 1))
+    if mode == CollateralMode.ROLLING:
+        expected.extend(
+            [PlannedAction(ActionKind.PICKUP, 2), PlannedAction(ActionKind.DELIVERY, 2)]
+        )
+    assert route.simulation.visits == tuple(expected)

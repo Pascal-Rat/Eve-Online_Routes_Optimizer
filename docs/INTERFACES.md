@@ -107,6 +107,15 @@ accepted shipments and deadlines. Missing required systems in the new SDE cause 
 Standalone CLI writers use the same directory lock. They reject paths reserved by a managed web
 workspace; download a portable file into another directory before using CLI state commands.
 
+### Reading the certificate
+
+Use `status`, `objective_units`, `best_bound_units`, `feasibility_verified` and
+`scope_untruncated` for decisions. Reward values are integer hundredths of an ISK.
+`solver_status` identifies the last reward search or the bound that closed the proof.
+`wall_time_seconds` covers the optimization including construction and optional checks.
+The version 3 `bound_strengthening.decomposition_*` keys remain for older readers and carry
+empty values in new plans. Earlier plans and execution files require no conversion.
+
 ### Where files are stored
 
 | Platform | Default workspace |

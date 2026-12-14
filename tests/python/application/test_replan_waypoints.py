@@ -64,6 +64,6 @@ def test_models_reject_incumbents_verified_for_a_different_problem(
     problem = RouteProblem.from_snapshot(make_snapshot(now), tiny_graph, constraints(now))
     incumbent = VerifiedRoute.verify(problem, tiny_graph, (), ())
     changed = replace(problem, constraints=replace(problem.constraints, horizon_seconds=1))
-    for model in (PickupDeliveryModel(changed, selection_hint=()), SystemTourModel(changed)):
+    for model in (PickupDeliveryModel(changed), SystemTourModel(changed)):
         with pytest.raises(ValueError, match="different route problem"):
             model.install_incumbent(incumbent)

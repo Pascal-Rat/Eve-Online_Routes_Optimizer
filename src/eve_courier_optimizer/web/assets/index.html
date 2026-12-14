@@ -35,10 +35,10 @@
       <section class="hero panel-inset" aria-labelledby="hero-title">
         <div>
           <p class="eyebrow">PUBLIC COURIER CONTROL DECK</p>
-          <h1 id="hero-title">Turn market contracts into a route you can prove.</h1>
+          <h1 id="hero-title">Find the highest-paying route for your ship.</h1>
           <p class="hero-copy">
-            Scan live public couriers, constrain the ship and session, then let the exact solver
-            maximize reward while proving what it can--and stating exactly what it cannot.
+            Scan public contracts, set your limits and plan a trip. Ranking compares individual jobs.
+            Optimization chooses jobs that work well together.
           </p>
         </div>
         <div class="workflow" aria-label="Planner workflow">
@@ -315,7 +315,7 @@
             </fieldset>
 
             <details class="advanced">
-              <summary>Advanced model &amp; solver</summary>
+              <summary>Timing and search limits</summary>
               <div class="advanced-body">
                 <div class="field-row">
                   <label class="field">
@@ -329,7 +329,7 @@
                 </div>
                 <div class="field-row">
                   <label class="field">
-                    <span>Proof search</span>
+                    <span>Search time</span>
                     <select id="time-limit">
                       <option value="30">30 seconds</option>
                       <option value="60" selected>1 minute · recommended</option>
@@ -337,12 +337,12 @@
                       <option value="300">5 minutes</option>
                       <option value="600">10 minutes</option>
                     </select>
-                    <small>Shared optimization budget for finding, proving and refining a route.</small>
+                    <small>More time can improve the route or narrow the reward gap.</small>
                   </label>
                   <label class="field">
                     <span>Solver workers</span>
                     <select id="workers">
-                      <option value="1">1 · deterministic</option>
+                      <option value="1">1 · single worker</option>
                       <option value="2">2</option>
                       <option value="4" selected>4 · balanced default</option>
                       <option value="8">8 · larger CPUs</option>
@@ -352,7 +352,7 @@
                 <label class="field full candidate-cap">
                   <span>Candidate cap <em>leave blank for global proof scope</em></span>
                   <input id="max-candidates" type="number" min="1" step="1" placeholder="No cap">
-                  <small>A cap is heuristic. Any proof will be explicitly limited to the retained candidates.</small>
+                  <small>A cap can exclude the best combination. Leave it empty to compare every eligible job.</small>
                 </label>
               </div>
             </details>
@@ -405,26 +405,26 @@
             </div>
             <div class="proof-empty" id="proof-empty">
               <div class="proof-orbit" aria-hidden="true"><span></span></div>
-              <p>The solver’s bound, gap, verification checks and proof scope appear here.</p>
+              <p>Compare your route’s reward with the most any route could earn.</p>
             </div>
             <div class="proof-content hidden" id="proof-content">
               <div class="proof-numbers">
-                <div><span>Objective</span><strong id="proof-objective">--</strong></div>
-                <div><span>Best bound</span><strong id="proof-bound">--</strong></div>
+                <div><span>Route reward</span><strong id="proof-objective">--</strong></div>
+                <div><span>Reward ceiling</span><strong id="proof-bound">--</strong></div>
                 <div><span>Relative gap</span><strong id="proof-gap">--</strong></div>
-                <div><span>Wall time</span><strong id="proof-time">--</strong></div>
+                <div><span>Search time</span><strong id="proof-time">--</strong></div>
               </div>
               <div class="proof-checks">
                 <span id="proof-scope-check">○ Full eligible scope</span>
                 <span id="proof-feasible-check">○ Independent feasibility simulation</span>
                 <span id="proof-reference-check">○ Independent small-case reference</span>
-                <span id="proof-bound-strength-check">○ Bound strengthening</span>
               </div>
               <p class="proof-claim" id="proof-claim"></p>
-              <p class="model-note">
-                Optimality is relative to the scanned public snapshot, declared policies and deterministic
-                travel/service-time model. It is not a guarantee about future market changes or real travel time.
-              </p>
+              <details class="model-note">
+                <summary>How was this checked?</summary>
+                <p id="proof-method"></p>
+                <p>Optimality is relative to the scanned listings, your route rules and estimated travel times. Check availability before accepting contracts.</p>
+              </details>
             </div>
           </article>
 

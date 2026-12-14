@@ -35,9 +35,7 @@ def test_incompatible_contract_arcs_are_omitted_without_removing_either_choice(
         tiny_graph,
         constraints(now, cargo=20, horizon=60),
     )
-    model = PickupDeliveryModel(
-        problem, selection_hint=(), selection_cuts=build_selection_cuts(problem)
-    )
+    model = PickupDeliveryModel(problem, selection_cuts=build_selection_cuts(problem))
     assert not any(
         {model.events[u].contract_id, model.events[v].contract_id} == {1, 2}
         for u, v in model.arc_is_used
@@ -63,7 +61,7 @@ def test_terminal_windows_include_delivery_and_preserve_exact_fit(
         tiny_graph,
         constraints(now, horizon=42),
     )
-    model = PickupDeliveryModel(problem, selection_hint=())
+    model = PickupDeliveryModel(problem)
     assert model.latest_arrivals[model.catalog.optional_pickups[1]] == 10
     assert model.latest_arrivals[model.catalog.optional_deliveries[1]] == 21
     solver = cp_model.CpSolver()
@@ -114,9 +112,7 @@ def test_reduced_model_matches_independent_route_enumeration(
                     replay = simulate_and_verify(problem, tiny_graph, visits, selected)
                     if replay.report.valid:
                         best = max(best, replay.total_reward_units)
-        model = PickupDeliveryModel(
-            problem, selection_hint=(), selection_cuts=build_selection_cuts(problem)
-        )
+        model = PickupDeliveryModel(problem, selection_cuts=build_selection_cuts(problem))
         solver = cp_model.CpSolver()
         solver.parameters.num_search_workers = 1
         assert solver.solve(model.model) == cp_model.OPTIMAL

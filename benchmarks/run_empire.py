@@ -79,6 +79,7 @@ class EmpireBenchmarkResult:
     branches: int
     problem_sha256: str
     feasibility_verified: bool
+    scope_untruncated: bool
 
 
 PROFILES = (
@@ -188,6 +189,7 @@ def run_empire_profile(
         branches=certificate.branches,
         problem_sha256=certificate.problem_sha256,
         feasibility_verified=certificate.feasibility_verified,
+        scope_untruncated=certificate.scope_untruncated,
     )
 
 
@@ -235,6 +237,7 @@ def main() -> int:
     usable = all(
         result.status is ProofStatus.PROVEN_OPTIMAL
         and result.feasibility_verified
+        and result.scope_untruncated
         and result.reward_isk == profile.expected_reward_isk
         and result.best_bound_isk == profile.expected_reward_isk
         for profile, result in zip(profiles, results, strict=True)

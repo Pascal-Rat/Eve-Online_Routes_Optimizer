@@ -5,13 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from importlib.metadata import version as package_version
+from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 from ortools.sat.python import cp_model
 
 from eve_courier_optimizer.domain import OptimalityCertificate, ProofStatus, SolveResult
-from eve_courier_optimizer.optimization.search.contract_selection import SelectionProof
+from eve_courier_optimizer.optimization.models.system_tour import SystemRewardBound
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.security import security_policy_to_dict
 from eve_courier_optimizer.verification.route_replay import VerifiedRoute
@@ -119,8 +119,24 @@ class SearchEvidence:
     branches: int = 0
     conflicts: int = 0
 
+    master: SystemRewardBound | None = None
+    pairs: int = 0
+    cliques: int = 0
+    compact_seconds: float = 0.0
+
+    def tighten(self, bound: int | None) -> None:
+        if bound is not None:
+            self.upper_bound_units = (
+                min(bound, self.upper_bound_units) if self.upper_bound_units is not None else bound
+            )
+        if (
+            self.incumbent
+            and self.upper_bound_units is not None
+            and self.incumbent.quality[0] > self.upper_bound_units
+        ):
+            raise RuntimeError("reward bound contradicts a verified incumbent")
+
     def record(self, solver: cp_model.CpSolver) -> None:
-        self.wall_time_seconds += solver.wall_time
         self.branches += solver.num_branches
         self.conflicts += solver.num_conflicts
 
@@ -139,9 +155,6 @@ class SearchEvidence:
 def certify(
     problem: RouteProblem,
     search: SearchEvidence,
-    proof: SelectionProof,
-    *,
-    selection_closed: bool,
 ) -> SolveResult:
     simulation = search.incumbent.simulation if search.incumbent else None
     objective = simulation.total_reward_units if simulation else None
@@ -157,7 +170,13 @@ def certify(
         status = ProofStatus.FEASIBLE_NOT_PROVEN
     else:
         status = ProofStatus.UNKNOWN
-    relaxation = proof.master_result
+    relaxation = search.master
+    native = search.solver_status == "LOCKED_LOOP_OPTIMAL"
+    trivial = search.solver_status == "TRIVIAL_BOUND_MATCHED"
+    try:
+        solver_version = version("eve-courier-route-optimizer" if native or trivial else "ortools")
+    except PackageNotFoundError:  # Running directly from an uninstalled checkout.
+        solver_version = "0+unknown"
     master_seconds = relaxation.wall_time_seconds if relaxation else 0.0
     certificate = OptimalityCertificate(
         status=status,
@@ -169,34 +188,24 @@ def certify(
         if gap is not None and objective is not None
         else None,
         problem_sha256=canonical_problem_sha256(problem),
-        solver_name="OR-Tools CP-SAT",
-        solver_version=package_version("ortools"),
-        wall_time_seconds=(
-            search.wall_time_seconds + master_seconds + proof.subproblem_wall_time_seconds
-        ),
-        branches=search.branches
-        + (relaxation.branches if relaxation else 0)
-        + proof.subproblem_branches,
-        conflicts=search.conflicts
-        + (relaxation.conflicts if relaxation else 0)
-        + proof.subproblem_conflicts,
+        solver_name="Locked-loop branch and bound"
+        if native
+        else ("Total reward bound" if trivial else "OR-Tools CP-SAT"),
+        solver_version=solver_version,
+        wall_time_seconds=search.wall_time_seconds,
+        branches=search.branches + (relaxation.branches if relaxation else 0),
+        conflicts=search.conflicts + (relaxation.conflicts if relaxation else 0),
         scope_untruncated=problem.scope.is_untruncated,
         feasibility_verified=simulation is not None,
         independent_reference_verified=search.reference_verified,
         claim=optimality_claim(problem),
         system_relaxation_status=relaxation.status_name if relaxation else None,
-        system_relaxation_bound_units=proof.upper_bound_units,
+        system_relaxation_bound_units=relaxation.upper_bound_units if relaxation else None,
         system_relaxation_wall_time_seconds=master_seconds,
         system_relaxation_systems=relaxation.routed_systems if relaxation else 0,
-        incompatibility_pairs=len(proof.selection_cuts.pairs),
-        incompatibility_cliques=len(proof.selection_cuts.cliques),
-        decomposition_status=proof.status_name,
-        decomposition_iterations=proof.iteration_count,
-        decomposition_learned_cuts=(
-            len(proof.learned_infeasibility_cores) + len(proof.learned_reward_cuts)
-        ),
-        decomposition_subproblem_wall_time_seconds=proof.subproblem_wall_time_seconds,
-        decomposition_proof_closed=selection_closed,
+        incompatibility_pairs=search.pairs,
+        incompatibility_cliques=search.cliques,
+        compact_search_seconds=search.compact_seconds,
     )
     return SolveResult(
         selected_contract_ids=search.incumbent.selected_contract_ids if search.incumbent else (),

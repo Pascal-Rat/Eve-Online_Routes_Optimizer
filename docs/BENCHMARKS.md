@@ -1,169 +1,114 @@
 # Reproducible benchmarks
 
-The benchmarks let you check the planner's results yourself and compare changes on the same
-inputs. They test route validity, reward and proof status as well as speed. A *frozen* problem uses
-saved data that does not change with the live market.
-
-The fixed one-hour Jita scenarios have known best rewards of **58M ISK** for the deep space
-transport (**DST**) profile and **25.651527M ISK** for the blockade runner (**BR**) profile.
-These are two hauling-ship profiles with different limits, not predictions of what a live trip
-will earn. The runners require both the reward and its proof to match.
-
-For the meaning of reward, bounds and proof status, read the
-[worked solver explanation](HOW_THE_SOLVER_WORKS.md#when-the-proof-is-finished). For a quick
-regression check, run `run_frozen` and `run_empire` below. The later sections explain broader
-performance comparisons.
+Use the same snapshot, graph, planning rules, solver seed, workers and time allowance.
+The [worked example](HOW_THE_SOLVER_WORKS.md) explains why a better route and a lower
+ceiling are separate improvements. A verified route with a gap is still an open proof.
 
 ## Workloads and hard checks
 
-| Runner | Frozen problem | Required result |
-| --- | --- | --- |
-| `run_frozen` | 18 systems, 24 observed couriers, threat evidence; DST and BR profiles each retain 12 eligible jobs | DST 250M ISK, BR 165M ISK; both proven optimal, untruncated and independently verified |
-| `run_empire` | 421 real observed NPC Empire couriers, 250 gate events, pinned SDE 3458726; one-hour Jita loops | DST: 96 eligible, 58M ISK. BR: 48 eligible, 25.651527M ISK. Both closed proofs with matching bounds. |
-| `run_stress` | Eight deterministic cases: Empire locked/rolling and two-hour variants, shared-lane capacity, clustered locked/rolling and required-waypoint routes | Compare feasibility, reward, bound, proof closure and runtime under identical settings; open proofs are reported explicitly |
-
-The Empire fixture has its own compressed SDE and [provenance manifest](../benchmarks/empire_fixture_manifest.json).
-Updating the application's bundled SDE must not change benchmark fingerprints. Synthetic stress
-seeds control both contract generation and solver search; Empire inputs are fixed independently of
-the seed. Known optima are enforced by the runners and tests.
-
-Run these commands from the repository root after the
-[local setup](../README.md#run-it-locally). Install the optional test dependencies with
-`.venv/bin/python -m pip install -e ".[dev]"` before running the pytest checks below.
-The benchmarks use bundled inputs and do not scan the live market. On Windows, replace `.venv/bin/python` with
-`.\.venv\Scripts\python.exe` and put multiline commands on one line.
+From the repository root, use Python 3.12+ in an activated environment. Install a C++20
+compiler before the editable installation to exercise the locked-loop search. CI checks
+that the extension loads so a missing compiler cannot silently skip its regressions.
 
 ```bash
-.venv/bin/python -m benchmarks.run_frozen --time-limit 10
-.venv/bin/python -m benchmarks.run_empire --time-limit 60 --workers 4
-.venv/bin/python -m benchmarks.run_stress --time-limit 10 --seed 17 --workers 4 \
-  --output benchmarks/results/stress-10.jsonl
-.venv/bin/python -m benchmarks.run_stress --time-limit 30 --seed 71 --workers 4 \
-  --output benchmarks/results/stress-30.jsonl
-.venv/bin/python -m benchmarks.measure_pipeline --repeat 3 --output benchmarks/results/pipeline.jsonl
+python -m pip install -e ".[dev]"
+python -m benchmarks.run_frozen --time-limit 10
+python -m benchmarks.run_empire --time-limit 60 --workers 4
+python -m pytest tests/python/optimization/test_locked_loop.py --no-cov
 ```
 
-The two runners with known optima (`run_frozen` and `run_empire`, called the gold runners) exit
-unsuccessfully on a quality, proof, scope or feasibility regression. Stress output
-includes complete solver settings, source/runner hashes, dependency versions, problem fingerprint,
-reward, bound, proof status, selected IDs, route finish and phase search times. Pipeline measurements
-isolate preparation, construction, selection cuts, system-master building and complete-event building
-without starting CP-SAT. They include variable/constraint/arc counts and model hashes.
-Each pipeline case starts after garbage collection so earlier models do not distort its phase times.
+| Input | Expected result |
+| --- | --- |
+| Frozen synthetic graph with gate threats | DST 250M ISK and blockade runner 165M ISK, each with 12 eligible jobs |
+| One-hour Jita loops, 421 observed Empire couriers | DST 58,000,000 ISK on 96 eligible jobs and blockade runner 25,651,527 ISK on 48 |
+| Two-hour Jita DST loop, twice the collateral | 96,151,527 ISK, 119 eligible jobs and the pinned problem fingerprint |
 
-Commit benchmark inputs, runners and regression assertions. Results, solver dumps and console logs
-are generated artifacts; `benchmarks/results/` is ignored by Git. Each `--output` appends one JSON
-record per observation, so use a fresh output path for each measurement campaign.
+Both gold runners require verified, untruncated proofs. The native loop test checks the
+two-hour result separately and compares random small searches with exhaustive enumeration.
+An unsupported metric, timeout or state limit cannot certify a partial loop search.
+The [Empire manifest](../benchmarks/empire_fixture_manifest.json) pins the August 2026
+observation and SDE build 3458726. No live scan is needed.
 
-## Threat-aware routing coverage
+## Before and after
 
-Both gold runners enable threat avoidance. The tiny frozen universe has three synthetic
-gate-threat events; Empire retains 250 observed events across 24 covered regions. Empire
-stress variants inherit that observation and policy. Generated generalization cases currently
-vary route geometry and resources, without adding threat observations.
+One Linux x86-64 run on Python 3.12.16 and OR-Tools 9.15 compared the previous
+[main revision](https://github.com/Pascal-Rat/Eve-Online_Routes_Optimizer/commit/5283edb8ec218fda0c37345e029e099cb7c2b4fe)
+with the simplified planner using its compiled extension. Both used seed 17, four workers,
+ten seconds per solve and no duration refinement. All eight fingerprints matched.
+Times include preparation and vary by machine. Empire rewards are ISK. Other rows use
+the synthetic generator's integer units.
 
-Threat matches remove systems from the permitted transit graph before shortest paths and
-contract feasibility are computed. A permitted endpoint can therefore become unreachable,
-or its detour can exceed the horizon. Reward cannot compensate for a forbidden transit.
+| Case | Previous reward | New reward | New ceiling | Previous → new seconds |
+| --- | ---: | ---: | ---: | ---: |
+| DST | 58,000,000 | 58,000,000 | 58,000,000 | 1.11 → 0.25 |
+| DST two hours | 94,396,894 | 96,151,527 | 96,151,527 | 10.37 → 0.50 |
+| DST rolling | 58,000,000 | 58,000,000 | 58,000,000 | 1.60 → 1.53 |
+| Blockade runner rolling | 25,651,527 | 25,651,527 | 25,651,527 | 0.58 → 0.44 |
+| One haul lane | 7,371 | 7,371 | 7,371 | 0.47 → 0.33 |
+| Clustered locked | 15,040 | 15,129 | 15,129 | 9.01 → 0.07 |
+| Clustered rolling | 21,557 | 24,498 | 27,533 | 10.07 → 8.05 |
+| Clustered waypoints | 14,741 | 15,129 | 15,129 | 8.55 → 0.07 |
 
-`tests/optimization/test_threat_routing.py` exercises observation-to-policy conversion,
-preprocessing, optimization and every returned gate path. A very valuable contract has
-permitted endpoints but two camped entrances. The three cases require rejecting it when
-both entrances are blocked, using a longer permitted detour when it fits, and rejecting it
-when that detour exceeds the horizon. The unrestricted control selects the valuable contract;
-reusing its graph also checks that cached unrestricted distances cannot bypass the new policy.
+Proofs increased from four to seven. Clustered rolling remains open. Its achieved reward
+can vary with scheduling. Seed 71 also proved the shared lane at 7,776 and both clustered
+locked and waypoint routes at 14,617. The rolling route reached 21,705 against 26,235.
 
-```bash
-.venv/bin/python -m pytest tests/optimization/test_threat_routing.py --no-cov
-```
+## Generated routes
 
-An on/off comparison on 2026-09-08 used the **frozen 2026-08-06 observation**, the same profile
-constraints, ten-second budgets, four workers and solver seed 41. All four solves proved optimal:
+Each pair below used matching problem fingerprints, four workers and the same time limit.
+All returned routes passed replay. These are single paired observations per seed. The
+earlier experiment used the previous solver with an experimental insertion routine.
 
-| Profile | Threat avoidance | Eligible contracts | Reward ISK | Flagged systems in returned route |
-| --- | --- | ---: | ---: | --- |
-| DST | Enabled | 96 | 58,000,000 | None |
-| DST | Disabled | 96 | 58,000,000 | Anttiri |
-| BR | Enabled | 48 | 25,651,527 | None |
-| BR | Disabled | 60 | 34,054,795 | Rancer, Kourmonen, Ahbazon |
+| Input seeds | Compared with | Seconds | Solver seed | Better / equal / worse reward | Proofs |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 4801–4804 | Insertion experiment | 10 | 41 | 0 / 4 / 0 | 1 → 1 |
+| 7201–7212 | Insertion experiment | 5 | 29 | 2 / 10 / 0 | 5 → 5 |
+| 9301–9312 | Previous main | 5 | 47 | 7 / 5 / 0 | 4 → 5 |
 
-The enabled policy excluded 28 systems. These names describe historical benchmark routes,
-not current threat reports. Tied optimal routes can change; tests should assert compliance
-with the forbidden set, rather than require a particular unrestricted itinerary.
+Two ceilings were weaker with unchanged rewards. Seed 7209 earned 6,150 with a ceiling
+of 8,362 versus 7,319 in the experiment. Seed 9303 earned 5,504 with a ceiling of 6,030
+versus 5,862 on the previous main. Both proofs were open in both versions. Removing the
+repeated fixed-selection checks trades away some opportunities to tighten a ceiling.
 
-Threat coverage verifies the recorded policy. It does not establish that an unobserved system
-has no ambush. Start/mandatory-endpoint exemptions, incomplete feeds and the observation window
-remain part of the [domain contract](DOMAIN.md#gate-threat-policy).
+## Why keep the bounds?
+
+With only the system tour running, a 2.5-second allowance and seed 17, removing pair
+and clique conflicts left a 70,079,602 ISK ceiling on rolling DST. With those conflicts
+the ceiling reached 58,000,000 ISK. Removing whole-trip crossing constraints raised the
+clustered rolling ceiling from 27,533 to 27,981 and weakened five of twelve generated
+ceilings on seeds 7201–7212. These are individual observations. Time-limited results
+can change with hardware and scheduling.
 
 ## Compare revisions
 
-Use the same interpreter and OR-Tools installation. Run revisions sequentially and alternate their
-order across repeated trials; do not run tests or competing solvers at the same time. Include every
-trial in the comparison, including unsuccessful or unfavorable runs. Compare the same cases, seeds,
-workers and budgets, then verify mathematical input fingerprints before interpreting performance.
-
-To measure a baseline in a Unix shell, replace `BASELINE_REF` below with the tag or commit being
-compared. Run the baseline from its own directory so its source and fixtures are used, rather than
-this checkout's editable installation.
-
 ```bash
-mkdir -p /tmp/eve-router-baseline
-git archive BASELINE_REF | tar -x -C /tmp/eve-router-baseline
+python -m benchmarks.run_stress --time-limit 10 --seed 17 --workers 4 --output stress.jsonl
+python -m benchmarks.run_stress --time-limit 10 --seed 71 --workers 4 \
+  --cases corridor_capacity clustered_locked clustered_rolling clustered_waypoints
+python -m benchmarks.measure_pipeline --repeat 3 --output timings.jsonl
+python -m benchmarks.compare_results --baseline old.jsonl --candidate stress.jsonl
 ```
 
-Use an empty baseline directory. From there, run the stress commands above using the current
-environment's absolute Python path and `PYTHONPATH=src`. Run them from this checkout with the same
-arguments, repeating both revisions. Summarize the observations with:
+Use a new filename for each campaign. Output appends one JSON object per run. The comparator
+requires matching configurations and fingerprints and rejects unverified routes. Historical
+revisions with retired configuration keys require a separate comparison of shared settings,
+as in the table above. Check the recorded `native_loop` flag as well as the source hash.
 
-```bash
-.venv/bin/python -m benchmarks.compare_results \
-  --baseline /tmp/eve-router-baseline/benchmarks/results/stress-10.jsonl \
-             /tmp/eve-router-baseline/benchmarks/results/stress-30.jsonl \
-  --candidate benchmarks/results/stress-10.jsonl benchmarks/results/stress-30.jsonl
-```
-
-The comparator rejects mismatched problem/settings groups and unverified routes. It displays reward
-and bound ranges, proof counts and median elapsed times; it does not hide an unfavorable trial behind
-one average or turn a timing threshold into an optimization theorem.
-
-The time limit is a shared cooperative allowance for optimization, including decomposition,
-construction and secondary refinement; input preparation is outside it. Atomic operations and
-solver cleanup may overrun slightly. Verify that both revisions use the same budget semantics;
-matching the numeric time-limit argument alone may not be enough. Stress runs disable secondary
-refinement to compare reward search. Use total elapsed time for the user's wait and phase times
-to diagnose where the work happens.
-Multiworker CP-SAT is nondeterministic. Even a single-worker master can cross a wall-time cutoff on a
-busy or slower CPU and change the later proof trajectory. Investigate repeated distributions and
-model/hint equality, while retaining every known optimum as an exact quality requirement.
-For short phases, also control interpreter warmup, cleanup and working directory; use matched
-processes or a shared-process profile to distinguish additional work from timing variation.
-
-`peak_resident_bytes` is a process high-water mark (null on Windows), not per-model allocated memory.
-To compare a particular case's memory, run `measure_pipeline --cases CASE --repeat 1` in a fresh
-process for each revision with equivalent instrumentation and object lifetimes. Do not compare one
-script retaining previous models with another that releases each case's local objects.
+The stress timer includes preparation. The generated-case timer starts after preparation.
+In both, `solver_wall` covers the optimization from construction through optional checks.
+Model building and solver shutdown can slightly overrun the cooperative deadline.
+`measure_pipeline` builds both models without solving to isolate construction costs.
+Normal planning can skip both.
 
 ## Generalization checks
 
-`run_generalization` separates generated-input seeds from the CP-SAT seed and varies graph shape
-(cycles, trees, sparse graphs and grids with chords), ports, capacity pressure, collateral mode,
-fixed/free/loop finishes, expiry, required waypoints and accepted shipments. Numeric system labels
-are shuffled. These cases complement the frozen observed snapshots and independently enumerated
-small correctness tests; none alone establishes performance on every EVE workload.
-
 ```bash
-.venv/bin/python -m benchmarks.run_generalization --input-seeds 4101 4102 4103 4104 \
-  --solver-seed 29 --time-limit 12 --decomposition-time 4 \
-  --output benchmarks/results/generalization.jsonl
+python -m benchmarks.run_generalization --input-seeds 9301 9302 9303 9304 \
+  --solver-seed 47 --time-limit 5 --workers 4 --output generated.jsonl
+python -m pytest tests/python/optimization/test_threat_routing.py --no-cov
 ```
 
-Declare the evaluation seeds, workload families, budgets and acceptance criteria before looking at
-results. Use `--development` for existing stress cases while developing a candidate. Freeze the
-algorithm, settings and runner before evaluating held-out seeds, retain every result, and compare
-problem fingerprints across revisions. If a candidate is changed in response to those results,
-the inspected cases become development data and need a fresh holdout. The runner records source
-and runner hashes, versions, settings, input/search seeds and proof evidence.
-
-Benchmark identities and known optima belong in fixtures and assertions, never in production
-selection, pruning or solver settings. Structural heuristics still need empirical evaluation:
-using a contract-count threshold instead of a fixture name does not itself prove generalization.
+Generated cases vary topology, deadlines, waypoints, active shipments and finishes.
+They omit threat observations. The frozen workloads and separate gate-path tests cover
+threat-aware routing. Compare every reward, ceiling, proof and fingerprint. Use new seeds
+for a holdout after inspecting results. Never branch on benchmark names or expected rewards.

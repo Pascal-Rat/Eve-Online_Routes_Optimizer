@@ -251,29 +251,6 @@ class SystemTourModel:
             crossings.hint(self.model, full_order)
         self.model.add(self.total_reward_units >= reward)
 
-    def exclude_infeasible_selection(self, contract_ids: tuple[int, ...]) -> None:
-        """Forbid one rigorously proven infeasible coexistence set in the self.
-
-        The caller is responsible for proving that every route containing all listed contracts is
-        infeasible. The logic-based decomposition does that with positive assumptions in the exact
-        pickup/delivery model. This function only encodes the resulting no-good inequality.
-        """
-
-        normalized_contract_ids = tuple(sorted(set(contract_ids)))
-        if not normalized_contract_ids:
-            raise ValueError("an infeasible selection cut must contain at least one contract")
-        unknown_contract_ids = tuple(
-            contract_id
-            for contract_id in normalized_contract_ids
-            if contract_id not in self.contract_is_selected
-        )
-        if unknown_contract_ids:
-            raise ValueError(f"selection cut contains unknown contract IDs: {unknown_contract_ids}")
-        self.model.add(
-            sum(self.contract_is_selected[contract_id] for contract_id in normalized_contract_ids)
-            <= len(normalized_contract_ids) - 1
-        )
-
     def solve(self, *, max_time_seconds: float, random_seed: int = 0) -> SystemRewardBound:
         """Solve a reusable system master and expose both its ceiling and chosen contracts."""
 

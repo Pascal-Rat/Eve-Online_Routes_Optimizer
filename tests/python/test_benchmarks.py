@@ -70,23 +70,25 @@ def test_benchmark_comparison_rejects_non_equivalent_runs(
 
 @pytest.mark.parametrize(
     ("case", "seed", "reward_floor"),
-    [("empire_dst_rolling", 71, 5_800_000_000), ("clustered_locked", 71, 13_844)],
+    [
+        ("empire_dst_rolling", 71, 5_800_000_000),
+        ("clustered_locked", 71, 14_617),
+        ("clustered_waypoints", 17, 15_129),
+    ],
 )
-def test_route_diversification_preserves_best_known_stress_rewards(
+def test_search_proves_clustered_and_rolling_stress_rewards(
     case: str, seed: int, reward_floor: int
 ) -> None:
     from benchmarks.run_stress import prepare_case
-    from eve_courier_optimizer.optimization.search.route_insertion import (
-        construct_incumbent,
-        diversify_incumbent,
-    )
+    from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
 
     graph, problem = prepare_case(case, seed=seed)
-    initial = construct_incumbent(problem, graph)
-    assert initial is not None
-    improved = diversify_incumbent(
-        problem, graph, initial, reward_ceiling=None, time_budget_seconds=10
-    )
-    assert improved.simulation.report.valid
-    assert improved.quality >= initial.quality
-    assert improved.simulation.total_reward_units >= reward_floor
+    result = RouteOptimizer(
+        problem,
+        graph,
+        config=SolverConfig(
+            max_time_seconds=10, random_seed=seed, minimize_finish_time_after_proof=False
+        ),
+    ).solve()
+    assert result.certificate.feasibility_verified and result.certificate.scope_untruncated
+    assert result.total_reward_units == result.certificate.best_bound_units == reward_floor

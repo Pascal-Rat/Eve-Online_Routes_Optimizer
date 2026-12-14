@@ -1,45 +1,39 @@
 # EVE Online Courier Route Optimizer
 
-**Find the contracts that work best together. Leave with a plan for the whole trip.**
+Plan a trip across public courier contracts. The planner picks jobs, orders the pickups and
+deliveries, and checks cargo, collateral and deadlines along the route. It shows the reward
+you can earn and an upper bound on what any eligible route could earn.
 
-In EVE Online, a courier contract pays you to move a parcel between stations. Choosing what to haul
-means balancing the payout against your cargo space, the money tied up as collateral, and the time
-you have to fly. The biggest individual reward is not always the best use of your trip.
+![Desktop planner showing ship limits, a gate itinerary and reward proof](docs/assets/ui-planner.png)
 
-This planner chooses **which public courier contracts to take and the order to collect and deliver
-them**, together. Give it your ship's limits, a starting system and a time budget. It searches for
-the greatest total contract reward, then shows the route and whether a better result is still
-possible under those rules.
+## Which features do I need?
 
-![Desktop planner showing ship limits, selected courier contracts, a gate itinerary and reward proof](docs/assets/ui-planner.png)
+| What you want to do | Use | What it changes |
+| --- | --- | --- |
+| Find a trip | Scan, then Optimize & prove | Searches combinations and visit order. [Two 8M jobs can beat one 9M job.](docs/HOW_THE_SOLVER_WORKS.md#a-small-example-you-can-check-yourself) |
+| Inspect a listing | Rank opportunities | Sorts solo trips. You can skip this step without changing the optimization. |
+| Keep accepted work while changing plans | Arm, record progress, then Replan | Keeps your obligations and remaining time even if a listing disappears. |
+| Reuse collateral | Rolling at pickup | Frees funds at each delivery. Future pickups depend on the listing staying available. |
+| Avoid particular systems | Security bands, exclusions and optional gate-threat filters | Changes the permitted stargate paths before planning. |
+| Spend less time searching | Shorter search time | Can leave a proof open. A candidate cap also changes which jobs are considered. |
 
-*Plan in your browser; accept contracts and fly the route yourself in EVE.*
-
-## Why use it?
-
-- **Make contracts work together.** Combine pickups and deliveries that share travel, while keeping
-  cargo, collateral and deadlines within your limits.
-- **Plan the trip you want to fly.** Return home, finish in a chosen system, or leave the destination
-  open. Add required stops, security restrictions and systems to avoid.
-- **See how much room for improvement remains.** Each returned route is checked independently of
-  the search. A reward ceiling tells you whether the search has proved the best result or still
-  leaves an open gap.
-- **Track a trip already underway.** Record actual pickups and deliveries, then replan around
-  accepted contracts and their deadlines.
-- **Keep the workflow local.** Run a desktop browser interface or use the command line. Public data
-  is enough: no EVE account login or API credentials are required.
-
-For example, a 9M ISK contract can be a worse choice than two compatible 8M contracts. The
-[worked example](docs/HOW_THE_SOLVER_WORKS.md#a-small-example-you-can-check-yourself) shows why,
-and how the planner can prove the combined 16M result is best. ISK is EVE's in-game currency.
+The browser and CLI run locally with public data. You accept contracts and fly in EVE yourself.
+No account login or API credentials are required.
 
 ## Run it locally
 
 You need **Python 3.12 or newer** and a desktop browser at least 1024 pixels wide. Installation and
-live scans need internet access; planning from compatible saved snapshots and running the included
-benchmarks work offline. The map data needed for normal use is bundled.
+live scans need internet access. You can plan from compatible saved snapshots and run the
+benchmarks offline. The map data needed for normal use is bundled.
 
-Get the source with Git, then open its directory:
+For the fastest locked-collateral loops, install a **C++20 compiler** before installing the
+package. GCC, Clang and recent MSVC builds support the extension. The build uses pybind11.
+If compilation fails, the Python planner still runs with OR-Tools. The two-hour Empire proof
+can take much longer on that path. Check which build you have with
+`python -c "from eve_courier_optimizer.optimization.search.locked_loop import native_solver; print(native_solver is not None)"`
+using your environment's Python. A result of `True` means the accelerator is available.
+
+Get the source and open its directory.
 
 ```bash
 git clone https://github.com/Pascal-Rat/Eve-Online_Routes_Optimizer.git
@@ -47,7 +41,7 @@ cd Eve-Online_Routes_Optimizer
 ```
 
 You can also choose **Code → Download ZIP** on GitHub, extract it, and open a terminal in the
-extracted directory. Run the following commands there.
+extracted directory. Run the commands below from that directory.
 
 **Linux or macOS**
 

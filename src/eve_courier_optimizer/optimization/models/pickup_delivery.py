@@ -237,7 +237,6 @@ class PickupDeliveryModel:
         self,
         problem: RouteProblem,
         *,
-        selection_hint: tuple[PlannedVisit, ...],
         selection_cuts: SelectionCuts | None = None,
     ) -> None:
         self.problem = problem
@@ -277,7 +276,6 @@ class PickupDeliveryModel:
         self._propagate_route_resources()
         self._add_contract_constraints()
         self._maximize_reward()
-        self._hint_selection(selection_hint)
 
     @property
     def finish_time_seconds(self) -> cp_model.IntVar:
@@ -745,16 +743,6 @@ class PickupDeliveryModel:
         )
         add_resource_work_bounds(self.model, self.problem, self.contract_is_selected)
         self.model.maximize(self.total_reward_units)
-
-    def _hint_selection(self, visits: tuple[PlannedVisit, ...]) -> None:
-        suggested_contract_ids = frozenset(
-            v.contract_id for v in visits if isinstance(v, PlannedAction)
-        )
-        for contract_id, is_contract_selected in self.contract_is_selected.items():
-            self.model.add_hint(
-                is_contract_selected,
-                int(contract_id in suggested_contract_ids),
-            )
 
     def install_incumbent(self, incumbent: VerifiedRoute) -> None:
         """Install a complete assignment and a hard reward floor from a verified route."""
