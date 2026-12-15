@@ -4,17 +4,17 @@ import hashlib
 import json
 import platform
 from dataclasses import asdict
-from importlib.metadata import version
 from pathlib import Path
 
 import eve_courier_optimizer
-from eve_courier_optimizer import backend
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 
 
 def metadata(runner: str) -> dict[str, object]:
+    from eve_courier_optimizer._bounds import version as ortools_version
+
     root = Path(eve_courier_optimizer.__file__).parent
     digest = hashlib.sha256()
     for path in sorted(root.rglob("*")):
@@ -23,11 +23,11 @@ def metadata(runner: str) -> dict[str, object]:
     native = root.parents[1] / "native"
     for path in sorted(native.glob("*")):
         if path.suffix in {".hpp", ".cpp"}:
-            digest.update(path.name.encode() + b"\0" + path.read_bytes())
+            digest.update(path.relative_to(native).as_posix().encode() + b"\0" + path.read_bytes())
     return dict(
         python=platform.python_version(),
-        ortools=version("ortools"),
-        native_engine=backend.engine is not None,
+        ortools=ortools_version,
+        native_engine=True,
         source_sha256=digest.hexdigest(),
         runner_sha256=hashlib.sha256(Path(runner).read_bytes()).hexdigest(),
     )

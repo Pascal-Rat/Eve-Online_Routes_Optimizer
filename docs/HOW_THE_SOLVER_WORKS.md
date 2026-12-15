@@ -25,13 +25,12 @@ That is the best possible haul because every combination containing A earns at m
    locked up front, it can calculate the most the wallet could earn ignoring travel.
    A verified route reaching that ceiling is optimal. Otherwise it searches job combinations
    and stop orders, pruning those that cannot beat the current reward.
-4. **Handle harder cases.** The planner can load OR-Tools to bound reward with a simplified
-   tour of systems. C++ then tries to fit the proposed jobs. The full pickup and delivery
-   model handles portable builds, unsupported inputs and missing initial routes.
-   A timeout alone never proves a result.
-5. **Replay every candidate before accepting it.** Python independently checks the gate path,
-   cargo, collateral, deadlines and reward. After proving the reward, the planner can try
-   a shorter order for the same jobs.
+4. **Bound harder cases.** When needed, C++ loads OR-Tools to find a reward ceiling
+   using a simplified tour of systems. The planner tries to turn the proposed contracts
+   into a feasible haul. A ceiling alone cannot tell you which gates to fly.
+5. **Replay the route.** Python checks each gate and replays cargo, collateral, deadlines
+   and reward independently. Once the reward is proven, C++ can try a shorter order
+   for the same jobs.
 
 ## Reading the result
 
@@ -43,7 +42,9 @@ and your route pays 20M, another search could add at most 2M.
 out of time without verifying a route or ruling one out.
 
 Every proof covers the scanned jobs and your settings. **Limited jobs** means the search
-excluded candidates. A reward proof leaves open whether an equally profitable trip could be faster.
+excluded candidates. The exact stop-order search fits up to 28 selected jobs and mandatory tasks at a time.
+Larger pools can still earn proofs through other bounds. A timeout or size limit never proves
+a result. An equally profitable trip might be faster.
 
 [C++ search](../native/search.cpp) · [Solver](../src/eve_courier_optimizer/optimization/optimizer.py) ·
 [Route replay](../src/eve_courier_optimizer/verification/route_replay.py)

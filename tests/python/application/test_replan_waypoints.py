@@ -15,10 +15,10 @@ from eve_courier_optimizer.domain import (
 )
 from eve_courier_optimizer.eve.esi import EsiClient
 from eve_courier_optimizer.optimization import SolverConfig
-from eve_courier_optimizer.optimization.models.pickup_delivery import PickupDeliveryModel
-from eve_courier_optimizer.optimization.models.system_tour import SystemTourModel
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from eve_courier_optimizer.verification.route_replay import VerifiedRoute
+from tests.oracle.pickup_delivery import PickupDeliveryModel
+from tests.oracle.system_tour import SystemTourModel
 from tests.support.scenarios import make_contract, make_snapshot
 
 

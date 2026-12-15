@@ -203,12 +203,10 @@ def test_cargo_capacity_forces_delivery_before_next_pickup(
     ]
 
 
-def test_event_search_handles_higher_order_cargo_infeasibility(
+def test_native_search_handles_higher_order_cargo_infeasibility(
     now: datetime,
     tiny_graph: UniverseGraph,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("eve_courier_optimizer.backend.engine", None)
     contracts = tuple(
         make_contract(
             now,

@@ -11,9 +11,9 @@ from eve_courier_optimizer.domain import (
     PlannedWaypoint,
     RoutableContract,
 )
-from eve_courier_optimizer.optimization.models.events import END, START, EventCatalog
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
+from tests.oracle.events import END, START, EventCatalog
 from tests.support.scenarios import make_contract, make_snapshot, optimizer_constraints
 
 

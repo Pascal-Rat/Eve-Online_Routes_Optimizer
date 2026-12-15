@@ -157,11 +157,9 @@ def test_direction_and_unknown_endpoints_are_preserved(tiny_graph: UniverseGraph
 
 
 def test_distances_match_python_across_policies_and_worker_restart(
-    tiny_graph: UniverseGraph, monkeypatch: pytest.MonkeyPatch
+    tiny_graph: UniverseGraph,
 ) -> None:
     import pickle
-
-    from eve_courier_optimizer import backend
 
     graph = UniverseGraph(
         systems=tiny_graph.systems,
@@ -188,5 +186,21 @@ def test_distances_match_python_across_policies_and_worker_restart(
     assert actual[-3] == {3: 0}
     assert actual[-8] == {1: 0}
     assert results(pickle.loads(pickle.dumps(graph))) == actual
-    monkeypatch.setattr(backend, "engine", None)
-    assert results(graph) == actual
+    for policy in policies:
+        for source in (1, 3, 4, 99):
+            expected = {source: 0} if graph.system_allowed(source, policy) else {}
+            for here in range(len(graph.systems)):
+                for node, distance in tuple(expected.items()):
+                    if distance != here:
+                        continue
+                    for neighbor in graph.adjacency[node]:
+                        if graph.system_allowed(neighbor, policy):
+                            expected.setdefault(neighbor, distance + 1)
+            assert graph.distances_from(source, set(graph.systems), policy) == expected
+            for radius in range(4):
+                assert graph.reachable_system_ids(source, policy, max_jumps=radius) == {
+                    v for v, d in expected.items() if d <= radius
+                }
+            for target, d in expected.items():
+                route = graph.shortest_path(source, target, policy)
+                assert route and len(route) == d + 1 and route[0] == source and route[-1] == target

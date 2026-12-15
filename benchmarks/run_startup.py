@@ -1,0 +1,36 @@
+"""Measure the first OR-Tools load and solve in a fresh planner process."""
+
+import sys
+from time import perf_counter
+
+from benchmarks.run_stress import prepare_case
+from eve_courier_optimizer.optimization.search.native import NativeSearch
+
+
+def main() -> None:
+    graph, problem = prepare_case("clustered_rolling")
+    engine = NativeSearch.prepare(problem, graph)
+    route = engine.construct()
+    if "eve_courier_optimizer._bounds" in sys.modules:
+        raise AssertionError("constructing a route loaded the relaxation early")
+
+    started = perf_counter()
+    from eve_courier_optimizer import _bounds
+
+    loaded = perf_counter()
+    result = engine.system_bound(
+        route, deadline=loaded + 10, limit=5, seed=17, workers=1, log=False
+    )
+    finished = perf_counter()
+    if result.status_name != "OPTIMAL" or result.upper_bound_units != 27_533:
+        raise AssertionError("the system tour lost its expected reward ceiling")
+    if {"ortools", "numpy", "pandas"}.intersection(sys.modules):
+        raise AssertionError("the production planner imported an oracle dependency")
+    print(
+        f"OR-Tools {_bounds.version} | load {(loaded - started) * 1000:.1f} ms | "
+        f"build and solve {(finished - loaded) * 1000:.1f} ms | ceiling {result.upper_bound_units}"
+    )
+
+
+if __name__ == "__main__":
+    main()

@@ -11,11 +11,19 @@ SOURCE = Path(eve_courier_optimizer.__file__).parent
 ALLOWED_DEPENDENCIES: dict[str, set[str]] = {
     "domain": {"domain"},
     "jsonio": set(),
-    "backend": {"_native"},
-    "routing": {"backend", "domain", "jsonio", "routing"},
+    "routing": {"_native", "domain", "jsonio", "routing"},
     "verification": {"domain", "routing", "verification"},
     "eve": {"domain", "jsonio", "routing", "eve"},
-    "optimization": {"backend", "domain", "jsonio", "routing", "verification", "optimization"},
+    "optimization": {
+        "",
+        "_native",
+        "_bounds",
+        "domain",
+        "jsonio",
+        "routing",
+        "verification",
+        "optimization",
+    },
     "application": {
         "domain",
         "jsonio",
@@ -65,9 +73,7 @@ def test_dependencies_follow_domain_and_interface_boundaries() -> None:
         assert owner in ALLOWED_DEPENDENCIES, f"declare the dependency boundary for {relative}"
         for dependency in imports(path):
             if dependency != PACKAGE and not dependency.startswith(PACKAGE + "."):
-                if owner in {"domain", "routing", "verification"} and dependency.startswith(
-                    "ortools"
-                ):
+                if dependency.startswith(("ortools", "tests.oracle")):
                     violations.append(f"{relative} depends on the solver: {dependency}")
                 continue
             local = dependency.removeprefix(PACKAGE).lstrip(".")
@@ -82,12 +88,6 @@ def test_dependencies_follow_domain_and_interface_boundaries() -> None:
                 and local != "optimization"
             ):
                 violations.append(f"{relative} bypasses the public optimizer")
-            if (
-                relative.parts[:2] == ("optimization", "models")
-                and area == "optimization"
-                and not local.startswith("optimization.models")
-            ):
-                violations.append(f"{relative} depends on search orchestration: {dependency}")
             if relative.parts[:2] == ("optimization", "search") and local in {
                 "optimization",
                 "optimization.optimizer",
@@ -119,10 +119,6 @@ def test_native_routes_do_not_load_ortools() -> None:
     import subprocess
     import sys
 
-    from eve_courier_optimizer import backend
-
-    if backend.engine is None:
-        return
     subprocess.run(
         [
             sys.executable,
@@ -138,7 +134,14 @@ for case in ("empire_dst", "empire_br_rolling", "corridor_capacity", "clustered_
     plan = RouteOptimizer(problem, graph, config=read_solver_config({})).solve()
     assert plan.certificate.feasibility_verified
     assert plan.certificate.best_bound_units == plan.total_reward_units
+    assert "eve_courier_optimizer._bounds" not in sys.modules, case
     assert "ortools" not in sys.modules, case
+
+graph, problem = prepare_case("clustered_rolling")
+plan = RouteOptimizer(problem, graph, config=read_solver_config({})).solve()
+assert plan.certificate.feasibility_verified
+assert "eve_courier_optimizer._bounds" in sys.modules
+assert all(m not in sys.modules for m in ("ortools","numpy","pandas"))
 """,
         ],
         check=True,

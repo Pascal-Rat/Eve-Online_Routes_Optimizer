@@ -7,7 +7,7 @@ Problem::Problem(Matrix matrix, const std::vector<Row>& rows, int finish, int ho
     : distance(std::move(matrix)), finish(finish), horizon(horizon), jump(jump), service(service),
       parcels(parcels), capacity(capacity), budget(budget), rolling(rolling) {
     // Limit dimensions and all intermediate sums before entering the unchecked inner loops.
-    if (distance.empty() || distance.size() > 256 || rows.size() > 1024 || finish < -1 ||
+    if (distance.empty() || distance.size() > 65535 || rows.size() > 65535 || finish < -1 ||
         finish >= int(distance.size()) || horizon < 0 || jump <= 0 || service < 0 || parcels < 0 ||
         capacity < 0 || budget < 0)
         throw std::invalid_argument("unsupported route dimensions");
@@ -17,7 +17,8 @@ Problem::Problem(Matrix matrix, const std::vector<Row>& rows, int finish, int ho
     for (int i = 0; i < n; ++i)
         for (int j = 0; j < n; ++j) {
             int value = distance[i][j];
-            if (value < 0 || value > 1000000 || value != distance[j][i] || (i == j && value))
+            if (value != distance[j][i]) symmetric = false;
+            if (value < 0 || value > 1000000 || (i == j && value))
                 throw std::invalid_argument("invalid jump metric");
         }
     // Projecting a trip onto a subset of its jobs must never lengthen travel.

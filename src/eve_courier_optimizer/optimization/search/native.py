@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import math
 import time
 from enum import IntEnum
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
-from eve_courier_optimizer import backend
+from eve_courier_optimizer._native import Problem
 from eve_courier_optimizer.domain import (
     ActionKind,
     CollateralMode,
@@ -18,6 +19,9 @@ from eve_courier_optimizer.optimization.search import SearchResult
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from eve_courier_optimizer.verification.route_replay import VerifiedRoute
+
+if TYPE_CHECKING:
+    from eve_courier_optimizer._bounds import TourBound
 
 
 class _Kind(IntEnum):
@@ -56,7 +60,7 @@ class NativeSearch:
         self,
         problem: RouteProblem,
         graph: UniverseGraph,
-        engine: backend.Problem,
+        engine: Problem,
         visits: dict[int, PlannedVisit],
         optional: dict[int, int],
     ) -> None:
@@ -66,23 +70,16 @@ class NativeSearch:
         self.visits = visits
         self.codes = {visit: code for code, visit in visits.items()}
         self.optional = optional
+        self.contracts = {index: cid for cid, index in optional.items()}
 
     @classmethod
-    def prepare(cls, p: RouteProblem, graph: UniverseGraph) -> NativeSearch | None:
-        if backend.engine is None:
-            return None
+    def prepare(cls, p: RouteProblem, graph: UniverseGraph) -> NativeSearch:
         c = p.constraints
         horizon = c.horizon_seconds
         rolling = c.collateral_mode == CollateralMode.ROLLING
         systems = {c.start_system_id: 0}
         for system in sorted(c.mandatory_system_ids(p.active_shipments) | p.endpoint_system_ids):
             systems.setdefault(system, len(systems))
-        if (
-            len(systems) > 256
-            or len(p.contracts) + len(p.active_shipments) + len(c.intermediate_waypoints) > 1024
-        ):
-            return None
-
         jobs: list[JobRow] = []
         visits: dict[int, PlannedVisit] = {}
         optional: dict[int, int] = {}
@@ -126,11 +123,15 @@ class NativeSearch:
             if kind != _Kind.ABOARD:
                 visits[code] = PlannedAction(ActionKind.PICKUP, cid)
             visits[-code] = PlannedAction(ActionKind.DELIVERY, cid)
-        matrix = [[p.jump_matrix.get((a, b), -1) for b in systems] for a in systems]
+        # A missing directed leg can never fit, even on an otherwise open route.
+        unreachable = max(
+            max(p.jump_matrix.values(), default=0), horizon // c.travel.seconds_per_jump + 1
+        )
+        matrix = [[p.jump_matrix.get((a, b), unreachable) for b in systems] for a in systems]
         parcel_limit = c.max_simultaneous_contracts
         finish = c.terminal_system_id
         try:
-            engine = backend.engine.Problem(
+            engine = Problem(
                 distance=matrix,
                 jobs=jobs,
                 finish=systems[finish] if finish is not None else -1,
@@ -142,9 +143,8 @@ class NativeSearch:
                 collateral=c.collateral_budget_units,
                 rolling=rolling,
             )
-        except (ValueError, TypeError, OverflowError):
-            # Incomplete, asymmetric or out-of-range data goes to the general solver intact.
-            return None
+        except (TypeError, OverflowError) as exc:
+            raise ValueError("Planning inputs exceed the native integer range") from exc
         return cls(p, graph, engine, visits, optional)
 
     def decode(self, route: list[int]) -> tuple[tuple[PlannedVisit, ...], tuple[int, ...]]:
@@ -160,7 +160,7 @@ class NativeSearch:
         )
         return visits, selected
 
-    def construct(self, *, deadline: float) -> VerifiedRoute | None:
+    def construct(self, *, deadline: float = math.inf) -> VerifiedRoute | None:
         order = [self.optional[s.contract.contract_id] for s in self.problem.rank_contracts()]
         if len(order) != len(self.optional):
             order = list(self.optional.values())
@@ -176,9 +176,27 @@ class NativeSearch:
         if result is None:
             return None
         ceiling, indices = result
-        by_index = {index: cid for cid, index in self.optional.items()}
-        ids = tuple(by_index[index] for index in indices)
+        ids = tuple(self.contracts[index] for index in indices)
         return ceiling, ids
+
+    def system_bound(
+        self,
+        incumbent: VerifiedRoute | None,
+        *,
+        deadline: float,
+        limit: float,
+        seed: int,
+        workers: int,
+        log: bool,
+    ) -> TourBound:
+        from eve_courier_optimizer._bounds import bound_tour
+
+        visits = None
+        if incumbent is not None:
+            incumbent.require_problem(self.problem)
+            visits = [self.codes[v] for v in incumbent.simulation.visits]
+        seconds = min(limit, _seconds(deadline) / 2)
+        return bound_tour(self.engine, visits, seconds, seed & 0x7FFFFFFF, workers, log)
 
     def _floor(self, incumbent: VerifiedRoute | None) -> int:
         if incumbent is None:

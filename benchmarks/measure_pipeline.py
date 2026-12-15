@@ -1,4 +1,4 @@
-"""Measure preparation, construction and both proof models without running CP-SAT search."""
+"""Measure native construction and the size and build cost of both test oracles."""
 
 from __future__ import annotations
 
@@ -15,11 +15,11 @@ from typing import cast
 
 from benchmarks import report
 from benchmarks.run_stress import CASES, prepare_case
-from eve_courier_optimizer.optimization.models.pickup_delivery import PickupDeliveryModel
-from eve_courier_optimizer.optimization.models.selection_bounds import build_selection_cuts
-from eve_courier_optimizer.optimization.models.system_tour import SystemTourModel
 from eve_courier_optimizer.optimization.proof_certificate import canonical_problem_sha256
-from eve_courier_optimizer.optimization.search.route_insertion import RouteBuilder
+from eve_courier_optimizer.optimization.search.native import NativeSearch
+from tests.oracle.pickup_delivery import PickupDeliveryModel
+from tests.oracle.selection_bounds import build_selection_cuts
+from tests.oracle.system_tour import SystemTourModel
 
 
 def peak_resident_bytes() -> int | None:
@@ -38,7 +38,7 @@ def measure(case: str, *, seed: int) -> dict[str, object]:
     graph, problem = prepare_case(case, seed=seed)
     preparation = time.perf_counter() - started
     started = time.perf_counter()
-    incumbent = RouteBuilder(problem, graph).construct()
+    incumbent = NativeSearch.prepare(problem, graph).construct()
     construction = time.perf_counter() - started
     if incumbent is None:
         raise RuntimeError(f"{case}: construction produced no verified route")

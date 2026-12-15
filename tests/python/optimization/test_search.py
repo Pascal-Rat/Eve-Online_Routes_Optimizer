@@ -22,13 +22,13 @@ from eve_courier_optimizer.domain import (
     TravelTimeModel,
 )
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
-from eve_courier_optimizer.optimization.models.pickup_delivery import PickupDeliveryModel
-from eve_courier_optimizer.optimization.models.system_tour import SystemTourModel
-from eve_courier_optimizer.optimization.search.route_insertion import RouteBuilder
+from eve_courier_optimizer.optimization.search.native import NativeSearch
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from eve_courier_optimizer.verification.exhaustive_optimum import solve_exhaustively
 from eve_courier_optimizer.verification.route_replay import VerifiedRoute, simulate_and_verify
+from tests.oracle.pickup_delivery import PickupDeliveryModel
+from tests.oracle.system_tour import SystemTourModel
 from tests.support.scenarios import make_contract, make_snapshot
 from tests.support.scenarios import reward_constraints as constraints
 
@@ -98,20 +98,25 @@ def test_resource_work_preserves_rolling_and_active_shipments(
         resolved = RouteProblem.from_snapshot(snapshot, tiny_graph, route).contracts[0]
         active = (ActiveShipment(resolved, now + timedelta(seconds=80), picked=case % 2 == 0),)
         problem = RouteProblem.from_snapshot(snapshot, tiny_graph, route, active_shipments=active)
-        config = SolverConfig(max_time_seconds=3, minimize_finish_time_after_proof=False)
         with monkeypatch.context() as patch:
             patch.setattr(
-                "eve_courier_optimizer.optimization.models.pickup_delivery.add_resource_work_bounds",
-                Mock(return_value=0),
+                "tests.oracle.pickup_delivery.add_resource_work_bounds", Mock(return_value=0)
             )
-            baseline = RouteOptimizer(problem, tiny_graph, config=config).solve()
-        strengthened = RouteOptimizer(problem, tiny_graph, config=config).solve()
-        assert strengthened.certificate.status == baseline.certificate.status
-        assert strengthened.total_reward_units == baseline.total_reward_units
-        assert strengthened.certificate.status in {
-            ProofStatus.PROVEN_OPTIMAL,
-            ProofStatus.PROVEN_INFEASIBLE,
-        }
+            oracle = PickupDeliveryModel(problem)
+        solver = cp_model.CpSolver()
+        solver.parameters.num_search_workers = 1
+        status = solver.solve(oracle.model)
+        bound = NativeSearch.prepare(problem, tiny_graph).system_bound(
+            None, deadline=math.inf, limit=3, seed=case, workers=1, log=False
+        )
+        result = RouteOptimizer(problem, tiny_graph).solve()
+        if status == cp_model.INFEASIBLE:
+            assert result.certificate.status is ProofStatus.PROVEN_INFEASIBLE
+        else:
+            assert status == cp_model.OPTIMAL
+            optimum = solver.value(oracle.total_reward_units)
+            assert result.total_reward_units == optimum
+            assert bound.upper_bound_units is not None and bound.upper_bound_units >= optimum
 
 
 def test_capacity_work_tightens_loop_bound(now: datetime, tiny_graph: UniverseGraph) -> None:
@@ -155,7 +160,7 @@ def test_insertion_uses_shared_haul_and_respects_capacity(
         tiny_graph,
         replace(constraints(now, horizon=50), max_simultaneous_contracts=parcel_limit),
     )
-    incumbent = RouteBuilder(problem, tiny_graph).construct()
+    incumbent = NativeSearch.prepare(problem, tiny_graph).construct()
     assert incumbent is not None
     assert incumbent.simulation.report.valid and incumbent.quality[0] == expected_reward
 
@@ -174,7 +179,7 @@ def test_complete_hints_are_feasible_with_waypoints_and_resources(
             max_simultaneous_contracts=1,
         ),
     )
-    incumbent = RouteBuilder(problem, tiny_graph).construct()
+    incumbent = NativeSearch.prepare(problem, tiny_graph).construct()
     assert incumbent is not None and incumbent.simulation.report.valid
     route = PickupDeliveryModel(problem)
     route.install_incumbent(incumbent)
@@ -235,7 +240,6 @@ def test_seed_reward_proof_still_refines_duration(
 def test_duration_search_cannot_replace_a_faster_verified_incumbent(
     now: datetime, tiny_graph: UniverseGraph, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("eve_courier_optimizer.backend.engine", None)
     problem = RouteProblem.from_snapshot(
         make_snapshot(
             now,
@@ -244,7 +248,7 @@ def test_duration_search_cannot_replace_a_faster_verified_incumbent(
         tiny_graph,
         constraints(now, horizon=100, collateral=200),
     )
-    incumbent = RouteBuilder(problem, tiny_graph).construct()
+    incumbent = NativeSearch.prepare(problem, tiny_graph).construct()
     assert incumbent is not None and incumbent.simulation.finish_seconds == 44
     sequential = tuple(
         PlannedAction(action, cid)
@@ -254,9 +258,9 @@ def test_duration_search_cannot_replace_a_faster_verified_incumbent(
     slower = simulate_and_verify(problem, tiny_graph, sequential, incumbent.selected_contract_ids)
     assert slower.report.valid and slower.finish_seconds == 84
     monkeypatch.setattr(
-        PickupDeliveryModel,
-        "extract",
-        Mock(return_value=(sequential, incumbent.selected_contract_ids)),
+        NativeSearch,
+        "shorten",
+        Mock(return_value=(VerifiedRoute(incumbent.selected_contract_ids, slower, problem), True)),
     )
     result = RouteOptimizer(problem, tiny_graph, config=SolverConfig(max_time_seconds=5)).solve()
     assert result.certificate.status is ProofStatus.PROVEN_OPTIMAL
@@ -286,7 +290,7 @@ def test_reconstruction_replaces_blocking_choice_and_preserves_waypoints(
     )
     seed = VerifiedRoute.verify(problem, tiny_graph, visits, (1,))
     assert seed.quality[0] == 600
-    builder = RouteBuilder(problem, tiny_graph)
+    builder = NativeSearch.prepare(problem, tiny_graph)
     improved = builder.repair(seed, (2, 3), ceiling=1000, seed=1, deadline=math.inf)
     assert improved and improved.quality[0] == 1000
     assert improved.selected_contract_ids == (2, 3)
@@ -314,7 +318,7 @@ def test_initial_route_honours_active_load_and_reuses_only_released_funds(
         ),
         active_shipments=(shipment,),
     )
-    route = RouteBuilder(p, tiny_graph).construct()
+    route = NativeSearch.prepare(p, tiny_graph).construct()
     assert route is not None and route.simulation.report.valid
     assert route.selected_contract_ids == ((2,) if mode == CollateralMode.ROLLING else ())
     expected = [] if picked else [PlannedAction(ActionKind.PICKUP, 1)]

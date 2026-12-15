@@ -44,7 +44,7 @@ DEFAULT_THREAT_WINDOW_SECONDS: Final = 7_200
 DEFAULT_CACHE_SECONDS: Final = 900
 DEFAULT_REQUEST_SPACING_SECONDS: Final = 1.1
 DEFAULT_ZKILL_USER_AGENT: Final = (
-    "eve-courier-route-optimizer/1.6.1 (+local EVE route planning; zKill threat snapshots)"
+    "eve-courier-route-optimizer/1.7.0 (+local EVE route planning; zKill threat snapshots)"
 )
 
 

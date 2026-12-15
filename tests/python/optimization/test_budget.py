@@ -7,9 +7,7 @@ import pytest
 
 from eve_courier_optimizer.domain import ProofStatus
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
-from eve_courier_optimizer.optimization.models.pickup_delivery import PickupDeliveryModel
-from eve_courier_optimizer.optimization.models.selection_bounds import SelectionCuts
-from eve_courier_optimizer.optimization.search.route_insertion import RouteBuilder
+from eve_courier_optimizer.optimization.search.native import NativeSearch
 from eve_courier_optimizer.optimization.solver_config import SearchBudget
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
@@ -40,12 +38,12 @@ def test_expiration_after_construction_keeps_incumbent_and_skips_later_search(
         tiny_graph,
         constraints(now, horizon=50, collateral=100),
     )
-    incumbent = RouteBuilder(problem, tiny_graph).construct()
+    incumbent = NativeSearch.prepare(problem, tiny_graph).construct()
     assert incumbent is not None
     clock = [100.0]
     monkeypatch.setattr("time.perf_counter", lambda: clock[0])
 
-    def construct(builder: RouteBuilder, *, deadline: float) -> VerifiedRoute:
+    def construct(builder: NativeSearch, *, deadline: float) -> VerifiedRoute:
         assert deadline == 110
         clock[0] = 111
         return incumbent
@@ -53,13 +51,9 @@ def test_expiration_after_construction_keeps_incumbent_and_skips_later_search(
     def forbidden(*args: object, **kwargs: object) -> Never:
         raise AssertionError("an expired solve started another search phase")
 
-    monkeypatch.setattr(RouteBuilder, "construct", construct)
-    monkeypatch.setattr(
-        "eve_courier_optimizer.optimization.models.selection_bounds.build_selection_cuts", forbidden
-    )
-    monkeypatch.setattr(
-        "eve_courier_optimizer.optimization.models.pickup_delivery.PickupDeliveryModel", forbidden
-    )
+    monkeypatch.setattr(NativeSearch, "construct", construct)
+    monkeypatch.setattr(NativeSearch, "exact", forbidden)
+    monkeypatch.setattr(NativeSearch, "system_bound", forbidden)
     result = RouteOptimizer(problem, tiny_graph, config=SolverConfig(max_time_seconds=10)).solve()
     assert result.total_reward_units == incumbent.simulation.total_reward_units
     assert result.certificate.feasibility_verified
@@ -77,38 +71,20 @@ def test_expired_independent_reference_does_not_claim_completion(
     assert not solve_exhaustively(problem, deadline=0).complete
 
 
-def test_model_construction_consumes_the_remaining_search_allowance(
-    now: datetime, tiny_graph: UniverseGraph, monkeypatch: pytest.MonkeyPatch
+def test_expired_tour_does_not_report_default_zero(
+    now: datetime, tiny_graph: UniverseGraph
 ) -> None:
     problem = RouteProblem.from_snapshot(
         make_snapshot(now, *(make_contract(now, cid, 101, 103) for cid in (1, 2))),
         tiny_graph,
         constraints(now, collateral=100),
     )
-    clock = [100.0]
-    monkeypatch.setattr("time.perf_counter", lambda: clock[0])
-
-    def build(
-        p: RouteProblem,
-        *,
-        selection_cuts: SelectionCuts,
-    ) -> PickupDeliveryModel:
-        model = PickupDeliveryModel(p, selection_cuts=selection_cuts)
-        clock[0] = 111
-        return model
-
-    def forbidden(*args: object, **kwargs: object) -> Never:
-        raise AssertionError("CP-SAT started after model construction exhausted the deadline")
-
-    monkeypatch.setattr(
-        "eve_courier_optimizer.optimization.models.pickup_delivery.PickupDeliveryModel", build
+    native = NativeSearch.prepare(problem, tiny_graph)
+    result = native.system_bound(
+        native.construct(), deadline=0, limit=1, seed=0, workers=1, log=False
     )
-    monkeypatch.setattr("eve_courier_optimizer.backend.engine", None)
-    monkeypatch.setattr(SolverConfig, "solver", forbidden)
-    result = RouteOptimizer(problem, tiny_graph, config=SolverConfig(max_time_seconds=10)).solve()
-    assert result.certificate.status is ProofStatus.FEASIBLE_NOT_PROVEN
-    assert result.certificate.solver_status == "TIME_LIMIT"
-    assert result.certificate.feasibility_verified and result.total_reward_units == 500
+    assert result.status_name == "UNKNOWN" and result.upper_bound_units is None
+    assert not result.proposal and result.wall_time_seconds == 0
 
 
 def test_trivial_reward_proof_skips_other_searches(

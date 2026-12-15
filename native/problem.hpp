@@ -40,7 +40,7 @@ struct Problem {
     int mandatory = 0;
     Amount committed = 0, reserved = 0, initialLoad = 0;
     int initialCount = 0;
-    bool relativeWindows = false;
+    bool relativeWindows = false, symmetric = true;
 
     Problem(Matrix matrix, const std::vector<Row>& rows, int finish, int horizon, int jump,
             int service, int parcels, Amount capacity, Amount budget, bool rolling);

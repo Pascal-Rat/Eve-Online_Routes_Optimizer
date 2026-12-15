@@ -5,18 +5,16 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING, Any
 
+from eve_courier_optimizer import __version__
 from eve_courier_optimizer.domain import OptimalityCertificate, ProofStatus, SolveResult
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.security import security_policy_to_dict
 from eve_courier_optimizer.verification.route_replay import VerifiedRoute
 
 if TYPE_CHECKING:
-    from ortools.sat.python import cp_model
-
-    from eve_courier_optimizer.optimization.models.system_tour import SystemRewardBound
+    from eve_courier_optimizer._bounds import TourBound
 
 
 def canonical_problem_sha256(problem: RouteProblem) -> str:
@@ -118,12 +116,7 @@ class SearchEvidence:
     proven_infeasible: bool = False
     reference_verified: bool = False
     wall_time_seconds: float = 0.0
-    branches: int = 0
-    conflicts: int = 0
-
-    master: SystemRewardBound | None = None
-    pairs: int = 0
-    cliques: int = 0
+    master: TourBound | None = None
     compact_seconds: float = 0.0
 
     def tighten(self, bound: int | None) -> None:
@@ -137,10 +130,6 @@ class SearchEvidence:
             and self.incumbent.quality[0] > self.upper_bound_units
         ):
             raise RuntimeError("reward bound contradicts a verified incumbent")
-
-    def record(self, solver: cp_model.CpSolver) -> None:
-        self.branches += solver.num_branches
-        self.conflicts += solver.num_conflicts
 
     def consider(self, candidate: VerifiedRoute) -> None:
         if self.incumbent is None or candidate.quality > self.incumbent.quality:
@@ -177,12 +166,15 @@ def certify(
     else:
         status = ProofStatus.UNKNOWN
     relaxation = search.master
-    native = search.solver_status.startswith("NATIVE_")
-    trivial = search.solver_status == "TRIVIAL_BOUND_MATCHED"
-    try:
-        solver_version = version("eve-courier-route-optimizer" if native or trivial else "ortools")
-    except PackageNotFoundError:  # Running directly from an uninstalled checkout.
-        solver_version = "0+unknown"
+    solver_name = "Native courier search"
+    solver_version = __version__
+    if search.solver_status == "TRIVIAL_BOUND_MATCHED":
+        solver_name = "Total reward bound"
+    elif search.solver_status.startswith("MASTER_"):
+        from eve_courier_optimizer._bounds import version
+
+        solver_name = "OR-Tools CP-SAT"
+        solver_version = version
     master_seconds = relaxation.wall_time_seconds if relaxation else 0.0
     certificate = OptimalityCertificate(
         status=status,
@@ -194,13 +186,11 @@ def certify(
         if gap is not None and objective is not None
         else None,
         problem_sha256=canonical_problem_sha256(problem),
-        solver_name="Native courier search"
-        if native
-        else ("Total reward bound" if trivial else "OR-Tools CP-SAT"),
+        solver_name=solver_name,
         solver_version=solver_version,
         wall_time_seconds=search.wall_time_seconds,
-        branches=search.branches + (relaxation.branches if relaxation else 0),
-        conflicts=search.conflicts + (relaxation.conflicts if relaxation else 0),
+        branches=relaxation.branches if relaxation else 0,
+        conflicts=relaxation.conflicts if relaxation else 0,
         scope_untruncated=problem.scope.is_untruncated,
         feasibility_verified=simulation is not None,
         independent_reference_verified=search.reference_verified,
@@ -209,8 +199,8 @@ def certify(
         system_relaxation_bound_units=relaxation.upper_bound_units if relaxation else None,
         system_relaxation_wall_time_seconds=master_seconds,
         system_relaxation_systems=relaxation.routed_systems if relaxation else 0,
-        incompatibility_pairs=search.pairs,
-        incompatibility_cliques=search.cliques,
+        incompatibility_pairs=relaxation.pairs if relaxation else 0,
+        incompatibility_cliques=relaxation.cliques if relaxation else 0,
         compact_search_seconds=search.compact_seconds,
     )
     return SolveResult(

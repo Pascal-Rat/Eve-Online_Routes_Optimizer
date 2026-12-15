@@ -19,13 +19,13 @@ from eve_courier_optimizer.domain import (
     RoutableContract,
     TravelTimeModel,
 )
-from eve_courier_optimizer.optimization.models.capacity import add_resource_crossing_bounds
-from eve_courier_optimizer.optimization.models.selection_bounds import SelectionCuts
-from eve_courier_optimizer.optimization.models.system_tour import SystemTourModel
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import Region, SdeMetadata, SolarSystem, UniverseGraph
 from eve_courier_optimizer.verification.exhaustive_optimum import solve_exhaustively
 from eve_courier_optimizer.verification.route_replay import VerifiedRoute, simulate_and_verify
+from tests.oracle.capacity import add_resource_crossing_bounds
+from tests.oracle.selection_bounds import SelectionCuts
+from tests.oracle.system_tour import SystemTourModel
 from tests.support.scenarios import make_contract, make_snapshot
 from tests.support.scenarios import reward_constraints as constraints
 
@@ -42,7 +42,7 @@ def test_integer_crossings_rule_out_a_fractional_return_trip(
     )
     with monkeypatch.context() as patch:
         patch.setattr(
-            "eve_courier_optimizer.optimization.models.system_tour.add_resource_crossing_bounds",
+            "tests.oracle.system_tour.add_resource_crossing_bounds",
             Mock(return_value=()),
         )
         relaxed = SystemTourModel(problem, selection_cuts=SelectionCuts((), ())).solve(

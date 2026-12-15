@@ -7,24 +7,24 @@ from dataclasses import dataclass
 from ortools.sat.python import cp_model
 
 from eve_courier_optimizer.domain import CollateralMode
-from eve_courier_optimizer.optimization.models.capacity import (
+from eve_courier_optimizer.routing.route_problem import RouteProblem
+from eve_courier_optimizer.verification.route_replay import VerifiedRoute
+from tests.oracle.capacity import (
     ResourceCrossings,
     add_locked_collateral,
     add_resource_crossing_bounds,
     add_resource_work_bounds,
 )
-from eve_courier_optimizer.optimization.models.reward import (
+from tests.oracle.reward import (
     RewardBoundRecorder,
     integer_upper_bound,
     reward_variable,
 )
-from eve_courier_optimizer.optimization.models.selection_bounds import (
+from tests.oracle.selection_bounds import (
     SelectionCuts,
     add_selection_cuts,
     build_selection_cuts,
 )
-from eve_courier_optimizer.routing.route_problem import RouteProblem
-from eve_courier_optimizer.verification.route_replay import VerifiedRoute
 
 
 @dataclass(frozen=True, slots=True)

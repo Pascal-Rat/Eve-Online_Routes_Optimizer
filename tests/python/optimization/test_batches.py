@@ -8,7 +8,6 @@ from unittest.mock import Mock
 import pytest
 from ortools.sat.python import cp_model
 
-from eve_courier_optimizer import backend
 from eve_courier_optimizer.domain import ActiveShipment, CollateralMode, TravelTimeModel
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
 from eve_courier_optimizer.optimization.search.native import NativeSearch
@@ -18,8 +17,6 @@ from eve_courier_optimizer.verification.exhaustive_optimum import solve_exhausti
 from eve_courier_optimizer.verification.route_replay import simulate_and_verify
 from tests.support.scenarios import make_contract, make_snapshot
 from tests.support.scenarios import reward_constraints as constraints
-
-pytestmark = pytest.mark.skipif(backend.engine is None, reason="native lane search")
 
 
 def test_batches_match_exhaustive_optima_across_route_shapes(
@@ -76,7 +73,7 @@ def test_batch_guards_preserve_general_solver_cases(
 
     def unsupported(problem: RouteProblem) -> bool:
         engine = NativeSearch.prepare(problem, tiny_graph)
-        return engine is None or engine.batches(None, 1) is None
+        return engine.batches(None, 1) is None
 
     for c in (
         replace(p.constraints, collateral_mode=CollateralMode.ROLLING),
@@ -84,7 +81,11 @@ def test_batch_guards_preserve_general_solver_cases(
         replace(p.constraints, required_system_ids=frozenset({2})),
         replace(p.constraints, return_to_start=False, finish_system_id=3, horizon_seconds=1),
     ):
-        assert unsupported(replace(p, constraints=c))
+        assert unsupported(
+            RouteProblem.from_snapshot(
+                make_snapshot(now, make_contract(now, 1, 101, 103)), tiny_graph, c
+            )
+        )
     active = ActiveShipment(p.contracts[0], now + timedelta(hours=1), picked=True)
     assert unsupported(replace(p, contracts=(), active_shipments=(active,)))
     for items in (
@@ -116,9 +117,7 @@ def test_dense_batch_proof_avoids_full_event_model(
     def unexpected(*args: object, **kwargs: object) -> None:
         raise AssertionError("the compact proof should avoid the full event model")
 
-    monkeypatch.setattr(
-        "eve_courier_optimizer.optimization.models.pickup_delivery.PickupDeliveryModel", unexpected
-    )
+    monkeypatch.setattr("tests.oracle.pickup_delivery.PickupDeliveryModel", unexpected)
     result = RouteOptimizer(
         p, tiny_graph, config=SolverConfig(minimize_finish_time_after_proof=False)
     ).solve()

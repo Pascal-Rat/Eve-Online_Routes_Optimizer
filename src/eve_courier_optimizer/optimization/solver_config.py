@@ -5,10 +5,6 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from ortools.sat.python import cp_model
 
 
 class SearchBudget:
@@ -51,17 +47,3 @@ class SolverConfig:
             raise ValueError("num_workers must be positive")
         if self.independent_reference_limit < 0:
             raise ValueError("independent_reference_limit cannot be negative")
-
-    def solver(
-        self, *, seconds: float | None = None, workers: int | None = None
-    ) -> cp_model.CpSolver:
-        from ortools.sat.python import cp_model
-
-        solver = cp_model.CpSolver()
-        budget = self.max_time_seconds if seconds is None else seconds
-        if budget is not None:
-            solver.parameters.max_time_in_seconds = budget
-        solver.parameters.num_search_workers = self.num_workers if workers is None else workers
-        solver.parameters.random_seed = self.random_seed
-        solver.parameters.log_search_progress = self.log_search_progress
-        return solver

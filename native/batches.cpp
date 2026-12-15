@@ -113,7 +113,8 @@ class BatchSearch {
 } // namespace
 
 std::optional<Result> Problem::batches(Amount floor, double seconds) const {
-    if (rolling || mandatory || jobs.empty() || Amount(home(0)) * jump > horizon)
+    if (rolling || mandatory || !symmetric || jobs.empty() || jobs.size() > 1024 ||
+        Amount(home(0)) * jump > horizon)
         return std::nullopt;
     int from = jobs.front().pickup, to = jobs.front().delivery;
     if (distance[from][to] == 0) return std::nullopt;

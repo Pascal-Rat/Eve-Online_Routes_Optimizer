@@ -1,10 +1,10 @@
 [build-system]
-requires = ["setuptools>=77", "pybind11>=2.13,<4"]
-build-backend = "setuptools.build_meta"
+requires = ["scikit-build-core>=0.11", "pybind11>=3.0,<4"]
+build-backend = "scikit_build_core.build"
 
 [project]
 name = "eve-courier-route-optimizer"
-version = "1.6.1"
+version = "1.7.0"
 description = "Proof-capable route optimization for EVE Online public courier contracts"
 readme = "README.md"
 license = "MIT"
@@ -12,9 +12,7 @@ license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 authors = [{name = "Pascal Rat"}]
 requires-python = ">=3.12"
 keywords = ["eve-online", "courier", "route-optimization", "cp-sat"]
-dependencies = [
-    "ortools>=9.15,<9.16",
-]
+dependencies = []
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
@@ -29,9 +27,10 @@ Repository = "https://github.com/Pascal-Rat/Eve-Online_Routes_Optimizer"
 Issues = "https://github.com/Pascal-Rat/Eve-Online_Routes_Optimizer/issues"
 
 [project.optional-dependencies]
-native = ["clang-format==22.1.8", "clang-tidy==22.1.8", "pybind11>=2.13,<4"]
+native = ["clang-format==22.1.8", "clang-tidy==22.1.8", "pybind11>=3,<4", "cmake>=3.24", "ninja"]
 browser = ["pytest-playwright>=0.7,<1"]
 dev = [
+    "ortools==9.15.6755",
     "mypy>=1.15,<3",
     "pyright>=1.1.411,<2",
     "pytest>=8.3,<10",
@@ -42,13 +41,10 @@ dev = [
 [project.scripts]
 eve-courier = "eve_courier_optimizer.cli:main"
 
-[tool.setuptools.packages.find]
-where = ["src"]
-namespaces = false
-
-[tool.setuptools.package-data]
-eve_courier_optimizer = ["data/*.sqlite3", "py.typed"]
-"eve_courier_optimizer.web" = ["assets/*.html", "assets/*.css", "assets/*.js", "assets/*.svg"]
+[tool.scikit-build]
+cmake.version = ">=3.24"
+wheel.packages = ["src/eve_courier_optimizer"]
+sdist.exclude = ["build", "dist", "node_modules", "benchmarks/results"]
 
 [tool.ruff]
 target-version = "py312"

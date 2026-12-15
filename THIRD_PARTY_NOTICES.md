@@ -18,9 +18,12 @@ Optional gate-threat snapshots use public killmail data returned by the
 third-party service, is not bundled with this project, and remains subject to its own terms and data
 availability. The project name and threat classifications do not imply endorsement by zKillboard.
 
-The optimizer depends on [Google OR-Tools](https://developers.google.com/optimization), whose own
-license and notices apply to that dependency. OR-Tools is installed as a Python dependency; its
-source or binary distribution is not vendored in this archive.
+Compiled wheels include shared libraries from the [Google OR-Tools C++ SDK
+9.15.6755](https://github.com/google/or-tools/releases/tag/v9.15). OR-Tools is copyright
+Google LLC and distributed under Apache 2.0. The SDK's supplied licenses, including
+SCIP and SoPlex notices, are installed in `eve_courier_optimizer/licenses/`.
+See the [upstream dependencies](https://github.com/google/or-tools/tree/v9.15/cmake)
+for the corresponding third-party projects.
 
 Project-owned source code and documentation are licensed separately under the [MIT License](LICENSE).
 MIT does not grant rights in CCP, zKillboard, Google, or other third-party intellectual property or
@@ -28,7 +31,7 @@ data. Those materials remain governed by their respective owners' terms and noti
 
 ## pybind11
 
-The optional C++ extension uses [pybind11](https://github.com/pybind/pybind11).
+The native modules use [pybind11](https://github.com/pybind/pybind11).
 The following notice applies to the binding code included in compiled distributions.
 
 ```text

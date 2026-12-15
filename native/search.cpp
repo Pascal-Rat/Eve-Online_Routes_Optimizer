@@ -29,7 +29,7 @@ class Search {
     };
     std::array<Leg, slots> legs{};
     std::array<int, slots> forced{};
-    std::array<Mask, 256> deliveries{};
+    std::vector<Mask> deliveries;
     std::array<int, std::size_t{2} * slots> path{};
     std::array<Amount, slots> accepted{};
     std::uint64_t query = 0, states = 0;
@@ -43,7 +43,8 @@ class Search {
 
     bool dominated(int here, Mask waiting, Mask aboard, int jumps) {
         // With a binding relative deadline, identical cargo can have different ages.
-        if (aboard && p.relativeWindows) return false;
+        // Only eight bits of the cache key belong to the system.
+        if (here >= 256 || (aboard && p.relativeWindows)) return false;
         const auto key = ((std::uint64_t(waiting) << slots | aboard) << 8) | here;
         auto& entry = cache[(key * 11400714819323198485ull) >> (64 - cacheBits)];
         if (entry.query == query && entry.key == key && entry.jumps <= jumps) return true;
@@ -145,7 +146,7 @@ class Search {
 
     bool fits(int count, int finalCount, int maxJumps = std::numeric_limits<int>::max()) {
         if (++query % 512 == 0) checkTime();
-        deliveries.fill(0);
+        std::fill(deliveries.begin(), deliveries.end(), 0);
         Mask aboard = 0;
         int stops = 2 * finalCount;
         bool timed = false;
@@ -157,7 +158,8 @@ class Search {
                 --stops;
             }
             timed |= job.lastPickup < p.horizon || job.due < p.horizon;
-            bool heavyReturn = job.delivery == p.finish && job.volume > p.capacity / 2;
+            bool heavyReturn =
+                p.symmetric && job.delivery == p.finish && job.volume > p.capacity / 2;
             legs[i] = {job.pickup, job.delivery,
                        p.distance[job.pickup][job.delivery] + p.home(job.delivery),
                        heavyReturn ? 2 * p.home(job.pickup) : -1};
@@ -215,7 +217,7 @@ class Search {
   public:
     Search(const Problem& problem, Amount floor, double seconds)
         : p(problem), end(deadline(seconds)), cacheBits(p.jobs.size() <= 10 ? 12 : 16),
-          cache(1 << cacheBits), best(floor) {}
+          cache(1 << cacheBits), deliveries(p.distance.size()), best(floor) {}
 
     // Service time is fixed for the winner. Each successful search removes at least one jump.
     Refinement shorten(const std::vector<int>& selected, int jumps) {

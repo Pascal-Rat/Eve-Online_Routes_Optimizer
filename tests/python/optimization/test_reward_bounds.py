@@ -18,16 +18,16 @@ from eve_courier_optimizer.domain import (
     TravelTimeModel,
 )
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
-from eve_courier_optimizer.optimization.models import capacity as capacity_bounds
-from eve_courier_optimizer.optimization.models.selection_bounds import (
-    SelectionCuts,
-    build_selection_cuts,
-)
-from eve_courier_optimizer.optimization.models.system_tour import SystemTourModel
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from eve_courier_optimizer.verification.exhaustive_optimum import solve_exhaustively
 from eve_courier_optimizer.verification.route_replay import simulate_and_verify
+from tests.oracle import capacity as capacity_bounds
+from tests.oracle.selection_bounds import (
+    SelectionCuts,
+    build_selection_cuts,
+)
+from tests.oracle.system_tour import SystemTourModel
 from tests.support.scenarios import make_contract, make_snapshot
 from tests.support.scenarios import reward_constraints as constraints
 
@@ -151,7 +151,7 @@ def test_dense_exact_solve_records_and_uses_bound_strengthening(
     tiny_graph: UniverseGraph,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("eve_courier_optimizer.backend.engine", None)
+    monkeypatch.setattr(RouteOptimizer, "_native_search", Mock())
     # Exercise the system-master certificate; compact batch certificates have separate coverage.
     contracts = tuple(
         make_contract(now, contract_id, 101, 103, volume=1, collateral=1, reward=100)
@@ -214,7 +214,7 @@ def test_lifted_work_tightens_mixed_load_bound(
     )
     # Isolate the packing transform; integer crossing bounds independently close this gap.
     monkeypatch.setattr(
-        "eve_courier_optimizer.optimization.models.system_tour.add_resource_crossing_bounds",
+        "tests.oracle.system_tour.add_resource_crossing_bounds",
         Mock(return_value=()),
     )
     # White-box comparison deliberately disables one internal mathematical strengthening.

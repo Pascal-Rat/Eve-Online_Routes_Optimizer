@@ -14,11 +14,11 @@ from eve_courier_optimizer.domain import (
     PlannedAction,
     TravelTimeModel,
 )
-from eve_courier_optimizer.optimization.models.pickup_delivery import PickupDeliveryModel
-from eve_courier_optimizer.optimization.models.selection_bounds import build_selection_cuts
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from eve_courier_optimizer.verification.route_replay import simulate_and_verify
+from tests.oracle.pickup_delivery import PickupDeliveryModel
+from tests.oracle.selection_bounds import build_selection_cuts
 from tests.support.scenarios import make_contract, make_snapshot
 from tests.support.scenarios import optimizer_constraints as constraints
 

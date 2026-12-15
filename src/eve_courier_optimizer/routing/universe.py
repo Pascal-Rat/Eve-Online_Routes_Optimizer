@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from collections import OrderedDict, deque
+from collections import OrderedDict
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
 from importlib.resources import as_file, files
 from pathlib import Path
 from types import MappingProxyType
 from typing import Final
 
-from eve_courier_optimizer import backend
+from eve_courier_optimizer._native import Gates
 from eve_courier_optimizer.domain import SecurityBand, SecurityPolicy, security_band
 
 from .static_data import Region as Region
@@ -34,51 +33,6 @@ def _policy_key(policy: SecurityPolicy) -> PolicyKey:
         | policy.gank_avoided_system_ids
         | policy.threat_avoided_system_ids,
     )
-
-
-@dataclass(slots=True)
-class _ShortestPaths:
-    distances: dict[int, int]
-    parents: dict[int, int]
-
-    def path_to(self, source: int, destination: int) -> tuple[int, ...] | None:
-        if destination not in self.distances:
-            return None
-        path = [destination]
-        while path[-1] != source:
-            path.append(self.parents[path[-1]])
-        return tuple(reversed(path))
-
-
-def _shortest_paths(
-    adjacency: dict[int, tuple[int, ...]],
-    source: int,
-    *,
-    targets: set[int] | None = None,
-    max_jumps: int | None = None,
-) -> _ShortestPaths:
-    if source not in adjacency:
-        return _ShortestPaths({}, {})
-    distances = {source: 0}
-    parents: dict[int, int] = {}
-    remaining = targets - {source} if targets is not None else None
-    queue = deque([source])
-    while queue and (remaining is None or remaining):
-        node = queue.popleft()
-        distance = distances[node]
-        if max_jumps is not None and distance >= max_jumps:
-            continue
-        for neighbor in adjacency[node]:
-            if neighbor not in distances:
-                distances[neighbor] = distance + 1
-                parents[neighbor] = node
-                # Every gate costs one jump, so first discovery fixes the shortest path.
-                if remaining is not None:
-                    remaining.discard(neighbor)
-                    if not remaining:
-                        return _ShortestPaths(distances, parents)
-                queue.append(neighbor)
-    return _ShortestPaths(distances, parents)
 
 
 class UniverseGraph:
@@ -124,8 +78,7 @@ class UniverseGraph:
         self._reset_caches()
 
     def _reset_caches(self) -> None:
-        self._native_gates: dict[PolicyKey, backend.Gates] = {}
-        self._policy_graphs: OrderedDict[PolicyKey, dict[int, tuple[int, ...]]] = OrderedDict()
+        self._policy_graphs: OrderedDict[PolicyKey, Gates] = OrderedDict()
         self._matrix_cache: OrderedDict[
             tuple[PolicyKey, tuple[int, ...]], dict[tuple[int, int], int]
         ] = OrderedDict()
@@ -138,7 +91,7 @@ class UniverseGraph:
         return {
             key: value
             for key, value in self.__dict__.items()
-            if key not in {"_native_gates", "_policy_graphs", "_matrix_cache", "_path_cache"}
+            if key not in {"_policy_graphs", "_matrix_cache", "_path_cache"}
         }
 
     def __setstate__(self, state: dict[str, object]) -> None:
@@ -287,7 +240,7 @@ class UniverseGraph:
         system = self._systems.get(system_id)
         return system is not None and policy.permits(system_id, system.security_status)
 
-    def _permitted_graph(self, policy: SecurityPolicy) -> dict[int, tuple[int, ...]]:
+    def _permitted_graph(self, policy: SecurityPolicy) -> Gates:
         key = _policy_key(policy)
         cached = self._policy_graphs.get(key)
         if cached is not None:
@@ -302,11 +255,11 @@ class UniverseGraph:
             node: tuple(neighbor for neighbor in self._adjacency[node] if neighbor in allowed)
             for node in allowed
         }
-        self._policy_graphs[key] = adjacency
+        graph = Gates(adjacency)
+        self._policy_graphs[key] = graph
         if len(self._policy_graphs) > 8:
-            evicted, _ = self._policy_graphs.popitem(last=False)
-            self._native_gates.pop(evicted, None)
-        return adjacency
+            self._policy_graphs.popitem(last=False)
+        return graph
 
     def distances_from(
         self,
@@ -314,20 +267,7 @@ class UniverseGraph:
         targets: Iterable[int],
         policy: SecurityPolicy,
     ) -> dict[int, int]:
-        targets = set(targets)
-        if not targets:
-            return {}
-        graph = self._permitted_graph(policy)
-        if backend.engine is not None:
-            key = _policy_key(policy)
-            try:
-                if key not in self._native_gates:
-                    self._native_gates[key] = backend.engine.Gates(graph)
-                return self._native_gates[key].distances(source, list(targets))
-            except (TypeError, OverflowError):
-                pass  # Arbitrary Python IDs may exceed the native integer range.
-        paths = _shortest_paths(graph, source, targets=targets)
-        return {node: paths.distances[node] for node in targets if node in paths.distances}
+        return self._permitted_graph(policy).distances(source, list(targets))
 
     def reachable_system_ids(
         self,
@@ -339,9 +279,8 @@ class UniverseGraph:
         """Exact policy-permitted BFS ball, including the source at zero jumps."""
         if max_jumps < 0:
             raise ValueError("max_jumps cannot be negative")
-        return frozenset(
-            _shortest_paths(self._permitted_graph(policy), source, max_jumps=max_jumps).distances
-        )
+        radius = min(max_jumps, len(self._systems))
+        return frozenset(self._permitted_graph(policy).reachable(source, radius))
 
     def reachable_region_ids(
         self,
@@ -373,12 +312,8 @@ class UniverseGraph:
         if key in self._path_cache:
             self._path_cache.move_to_end(key)
             return self._path_cache[key]
-        adjacency = self._permitted_graph(policy)
-        path = (
-            _shortest_paths(adjacency, source, targets={destination}).path_to(source, destination)
-            if source in adjacency and destination in adjacency
-            else None
-        )
+        nodes = self._permitted_graph(policy).path(source, destination)
+        path = tuple(nodes) if nodes is not None else None
         self._path_cache[key] = path
         if len(self._path_cache) > 2_048:
             self._path_cache.popitem(last=False)

@@ -1,15 +1,10 @@
-"""Verify an optimized route by replaying it without using solver variables.
-
-The optimizer and this module intentionally reach the same answer in different ways. CP-SAT uses
-integer variables and constraints to construct a route; the verifier simply walks that route in
-order and updates ordinary Python state. A mistake in model construction or route extraction is
-therefore much less likely to produce a false optimality claim.
-"""
+"""Independently replay each candidate and verify every gate against the original graph."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
+from itertools import pairwise
 
 from eve_courier_optimizer.domain import (
     ActionKind,
@@ -524,6 +519,16 @@ def simulate_and_verify(
             break
 
     _travel_to_required_finish(state, constraints, graph)
+    for leg in state.travel_legs:
+        path = leg.jump_path
+        if (
+            not path
+            or path[0] != leg.from_system_id
+            or path[-1] != leg.to_system_id
+            or any(not graph.system_allowed(system, constraints.security) for system in path)
+            or any(b not in graph.adjacency[a] for a, b in pairwise(path))
+        ):
+            state.violations.append("route contains a missing or prohibited gate")
     _record_route_completion_violations(
         state,
         constraints,

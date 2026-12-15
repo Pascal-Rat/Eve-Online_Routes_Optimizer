@@ -12,18 +12,18 @@ from eve_courier_optimizer.domain import (
     CollateralMode,
     PlannedVisit,
 )
-from eve_courier_optimizer.optimization.models.capacity import (
+from eve_courier_optimizer.routing.route_problem import RouteProblem
+from eve_courier_optimizer.verification.route_replay import VerifiedRoute
+from tests.oracle.capacity import (
     add_locked_collateral,
     add_resource_work_bounds,
 )
-from eve_courier_optimizer.optimization.models.events import END, START, EventCatalog
-from eve_courier_optimizer.optimization.models.reward import reward_variable
-from eve_courier_optimizer.optimization.models.selection_bounds import (
+from tests.oracle.events import END, START, EventCatalog
+from tests.oracle.reward import reward_variable
+from tests.oracle.selection_bounds import (
     SelectionCuts,
     add_selection_cuts,
 )
-from eve_courier_optimizer.routing.route_problem import RouteProblem
-from eve_courier_optimizer.verification.route_replay import VerifiedRoute
 
 
 class PickupDeliveryModel:

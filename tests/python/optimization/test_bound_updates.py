@@ -6,6 +6,7 @@ import math
 import random
 from datetime import datetime
 from itertools import product
+from unittest.mock import Mock
 
 import pytest
 from ortools.sat.python import cp_model
@@ -13,10 +14,11 @@ from ortools.sat.python import cp_model
 # The response solution sequence exists at runtime but is untyped in OR-Tools 9.15.
 from eve_courier_optimizer.domain import ProofStatus
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
-from eve_courier_optimizer.optimization.models.reward import RewardBoundRecorder
-from eve_courier_optimizer.optimization.models.system_tour import SystemTourModel
+from eve_courier_optimizer.optimization.search.native import NativeSearch
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
+from tests.oracle.reward import RewardBoundRecorder
+from tests.oracle.system_tour import SystemTourModel
 from tests.support.scenarios import make_contract, make_snapshot
 from tests.support.scenarios import reward_constraints as constraints
 
@@ -66,87 +68,42 @@ def test_unknown_master_keeps_only_explicit_bounds(
     assert result.upper_bound_units == (None if presolve else 200)
 
 
-@pytest.mark.parametrize("presolve", [False, True])
-def test_unknown_route_keeps_bound_and_independently_verified_incumbent(
-    bound_problem: RouteProblem,
-    tiny_graph: UniverseGraph,
-    monkeypatch: pytest.MonkeyPatch,
-    presolve: bool,
-) -> None:
-    monkeypatch.setattr("eve_courier_optimizer.backend.engine", None)
-    interrupt_before_solution(monkeypatch, presolve=presolve)
-    result = RouteOptimizer(
-        bound_problem,
-        tiny_graph,
-        config=SolverConfig(
-            max_time_seconds=5,
-            independent_reference_limit=0,
-            minimize_finish_time_after_proof=False,
-        ),
-    ).solve()
-    assert result.total_reward_units == 100
-    assert result.certificate.solver_status == "UNKNOWN_WITH_INCUMBENT"
-    assert result.certificate.best_bound_units == (300 if presolve else 200)
-    assert result.certificate.feasibility_verified
-    assert result.certificate.status is ProofStatus.FEASIBLE_NOT_PROVEN
-
-
-@pytest.mark.parametrize("stage", ["route", "master"])
-def test_bound_event_can_close_proof_without_a_solver_solution(
+@pytest.mark.parametrize(("ceiling", "expected"), [(None, 2000), (200, 200), (100, 100)])
+def test_interrupted_tour_keeps_only_explicit_bounds(
     now: datetime,
     tiny_graph: UniverseGraph,
     monkeypatch: pytest.MonkeyPatch,
-    stage: str,
+    ceiling: int | None,
+    expected: int,
 ) -> None:
-    problem = RouteProblem.from_snapshot(
+    p = RouteProblem.from_snapshot(
         make_snapshot(
-            now,
-            *(
-                make_contract(now, i, 101, 103, collateral=60, reward=100)
-                for i in range(1, 4 if stage == "route" else 21)
-            ),
+            now, *(make_contract(now, i, 101, 103, collateral=60, reward=100) for i in range(1, 21))
         ),
         tiny_graph,
         constraints(now, collateral=100),
     )
-    solve = cp_model.CpSolver.solve
-    reward_solves = 0
-
-    def interrupted(solver: cp_model.CpSolver, model: cp_model.CpModel) -> cp_model.CpSolverStatus:
-        nonlocal reward_solves
-        recorder = solver.best_bound_callback
-        if not isinstance(recorder, RewardBoundRecorder):
-            # Refinement is a separate minimization; its seconds must not become a reward bound.
-            return solve(solver, model)
-        reward_solves += 1
-        model.proto.clear_solution_hint()
-
-        def stop_at_bound(bound: float) -> None:
-            recorder(bound)
-            solver.stop_search()
-
-        solver.best_bound_callback = stop_at_bound
-        status = solve(solver, model)
-        assert status == cp_model.UNKNOWN
-        assert not solver.response_proto.solution  # pyright: ignore[reportUnknownMemberType]
-        return status
-
-    monkeypatch.setattr(cp_model.CpSolver, "solve", interrupted)
-    # Exercise each CP-SAT stage independently of the native proof.
-    monkeypatch.setattr("eve_courier_optimizer.backend.engine", None)
-    result = RouteOptimizer(
-        problem,
-        tiny_graph,
-        config=SolverConfig(max_time_seconds=5, independent_reference_limit=0),
-    ).solve()
-    assert reward_solves == 1
-    assert result.total_reward_units == result.certificate.best_bound_units == 100
-    assert result.certificate.status is ProofStatus.PROVEN_OPTIMAL
-    assert result.certificate.feasibility_verified
-    if stage == "master":
-        assert result.certificate.system_relaxation_status == "UNKNOWN"
-    else:
-        assert result.certificate.solver_status == "UNKNOWN_WITH_INCUMBENT"
+    monkeypatch.setattr(RouteOptimizer, "_native_search", Mock())
+    result = Mock(
+        status_name="UNKNOWN",
+        upper_bound_units=ceiling,
+        proposal=[],
+        pairs=0,
+        cliques=0,
+        branches=0,
+        conflicts=0,
+        routed_systems=2,
+        wall_time_seconds=0.01,
+    )
+    monkeypatch.setattr(NativeSearch, "system_bound", Mock(return_value=result))
+    monkeypatch.setattr(NativeSearch, "fits_task_mask", Mock(return_value=False))
+    plan = RouteOptimizer(p, tiny_graph, config=SolverConfig(max_time_seconds=0.2)).solve()
+    assert plan.certificate.feasibility_verified
+    assert plan.total_reward_units == 100 and plan.certificate.best_bound_units == expected
+    assert plan.certificate.system_relaxation_status == "UNKNOWN"
+    assert plan.certificate.status is (
+        ProofStatus.PROVEN_OPTIMAL if expected == 100 else ProofStatus.FEASIBLE_NOT_PROVEN
+    )
 
 
 def test_bound_recorder_handles_zero_nonfinite_and_float_integer_boundary() -> None:

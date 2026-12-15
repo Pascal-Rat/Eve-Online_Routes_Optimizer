@@ -7,7 +7,6 @@ from datetime import datetime, timedelta
 import pytest
 from ortools.sat.python import cp_model
 
-from eve_courier_optimizer import backend
 from eve_courier_optimizer.domain import (
     ActionKind,
     ActiveShipment,
@@ -17,20 +16,16 @@ from eve_courier_optimizer.domain import (
     TravelTimeModel,
 )
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
-from eve_courier_optimizer.optimization.models.pickup_delivery import PickupDeliveryModel
 from eve_courier_optimizer.optimization.search.native import NativeSearch
-from eve_courier_optimizer.optimization.search.route_insertion import RouteBuilder
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from eve_courier_optimizer.verification.exhaustive_optimum import solve_exhaustively
 from eve_courier_optimizer.verification.route_replay import VerifiedRoute, simulate_and_verify
+from tests.oracle.pickup_delivery import PickupDeliveryModel
 from tests.support.scenarios import make_contract, make_snapshot
 from tests.support.scenarios import reward_constraints as constraints
 
-native = pytest.mark.skipif(backend.engine is None, reason="portable build")
 
-
-@native
 def test_loop_matches_independent_reference_and_verifies_witnesses(
     now: datetime,
     tiny_graph: UniverseGraph,
@@ -103,23 +98,20 @@ def test_rolling_seeds_respect_expiry_and_event_optimum(
         )
         p = RouteProblem.from_snapshot(make_snapshot(now, *items), tiny_graph, c)
         route = PickupDeliveryModel(p)
-        seed = RouteBuilder(p, tiny_graph).construct()
+        seed = NativeSearch.prepare(p, tiny_graph).construct()
         assert seed and seed.simulation.report.valid
         cp = cp_model.CpSolver()
         cp.parameters.num_search_workers = 1
         cp.parameters.max_time_in_seconds = 3
         assert cp.solve(route.model) == cp_model.OPTIMAL
         assert seed.quality[0] <= cp.value(route.total_reward_units)
-        if backend.engine:
-            engine = NativeSearch.prepare(p, tiny_graph)
-            assert engine is not None
-            answer = engine.exact(seed, 1)
-            assert answer.complete and answer.upper_bound_units == cp.value(
-                route.total_reward_units
-            )
+
+        engine = NativeSearch.prepare(p, tiny_graph)
+        assert engine is not None
+        answer = engine.exact(seed, 1)
+        assert answer.complete and answer.upper_bound_units == cp.value(route.total_reward_units)
 
 
-@native
 def test_limits_never_certify_a_partial_search(now: datetime, tiny_graph: UniverseGraph) -> None:
     p = RouteProblem.from_snapshot(
         make_snapshot(
@@ -140,7 +132,6 @@ def test_limits_never_certify_a_partial_search(now: datetime, tiny_graph: Univer
         assert replay.report.valid and replay.total_reward_units == answer.objective_units
 
 
-@native
 def test_unsupported_native_inputs_are_declined(now: datetime, tiny_graph: UniverseGraph) -> None:
     p = RouteProblem.from_snapshot(
         make_snapshot(now, make_contract(now, 1, 101, 103)),
@@ -150,13 +141,13 @@ def test_unsupported_native_inputs_are_declined(now: datetime, tiny_graph: Unive
     for problem in (
         replace(p, constraints=replace(p.constraints, horizon_seconds=2**65)),
         replace(p, contracts=(replace(p.contracts[0], reward_units=2**62 + 1),)),
-        replace(p, jump_matrix={**p.jump_matrix, (1, 3): 99}),
+        replace(p, jump_matrix={**p.jump_matrix, (1, 3): -1}),
         replace(p, jump_matrix={}),
     ):
-        assert NativeSearch.prepare(problem, tiny_graph) is None
+        with pytest.raises(ValueError):
+            NativeSearch.prepare(problem, tiny_graph)
 
 
-@native
 def test_two_hour_empire_full_pool_proof() -> None:
     from benchmarks.run_stress import prepare_case
 
@@ -177,10 +168,13 @@ def test_two_hour_empire_full_pool_proof() -> None:
     assert result.finish_seconds <= 7200
 
 
-def test_portable_fallback_without_extension(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_native_plan_without_python_cp_sat(monkeypatch: pytest.MonkeyPatch) -> None:
     from benchmarks.run_stress import prepare_case
 
-    monkeypatch.setattr(backend, "engine", None)
+    def unexpected(*args: object, **kwargs: object) -> None:
+        pytest.fail("Python CP-SAT invoked")
+
+    monkeypatch.setattr(cp_model.CpSolver, "solve", unexpected)
     g, p = prepare_case("empire_dst")
     result = RouteOptimizer(
         p,
@@ -193,7 +187,6 @@ def test_portable_fallback_without_extension(monkeypatch: pytest.MonkeyPatch) ->
     assert result.total_reward_units == result.certificate.best_bound_units == 5_800_000_000
 
 
-@native
 @pytest.mark.parametrize("mode", list(CollateralMode))
 def test_exact_search_matches_cp_sat_with_commitments_and_waypoints(
     now: datetime, tiny_graph: UniverseGraph, mode: CollateralMode
@@ -250,6 +243,12 @@ def test_exact_search_matches_cp_sat_with_commitments_and_waypoints(
         engine = NativeSearch.prepare(p, tiny_graph)
         assert engine is not None
         seed = engine.construct(deadline=float("inf"))
+        bound = engine.system_bound(
+            seed, deadline=float("inf"), limit=2, seed=case, workers=1, log=False
+        )
+        if expected is not None:
+            assert bound.status_name == "OPTIMAL"
+            assert bound.upper_bound_units is not None and bound.upper_bound_units >= expected
         for incumbent in (None, seed):
             result = engine.exact(incumbent, 2)
             assert result.complete and result.upper_bound_units == expected, case
@@ -275,7 +274,6 @@ def test_exact_search_matches_cp_sat_with_commitments_and_waypoints(
             assert shorter.selected_contract_ids == seed.selected_contract_ids
 
 
-@native
 @pytest.mark.parametrize(
     "profile, reward", [("empire_dst_rolling", 5_800_000_000), ("empire_br_rolling", 2_565_152_700)]
 )
@@ -293,7 +291,6 @@ def test_rolling_empire_proofs_use_native_search(profile: str, reward: int) -> N
     assert result.total_reward_units == result.certificate.best_bound_units == reward
 
 
-@native
 def test_obligations_still_apply_when_no_optional_job_pays(
     now: datetime, tiny_graph: UniverseGraph
 ) -> None:
@@ -308,7 +305,6 @@ def test_obligations_still_apply_when_no_optional_job_pays(
     assert result.certificate.best_bound_units is None
 
 
-@native
 def test_expiring_pickup_can_precede_a_delivery_at_the_same_station(
     now: datetime, tiny_graph: UniverseGraph
 ) -> None:
@@ -334,7 +330,6 @@ def test_expiring_pickup_can_precede_a_delivery_at_the_same_station(
     assert replay.report.valid and replay.total_reward_units == 150
 
 
-@native
 def test_shortening_keeps_the_manifest_and_respects_the_budget(
     now: datetime, tiny_graph: UniverseGraph
 ) -> None:
@@ -359,7 +354,6 @@ def test_shortening_keeps_the_manifest_and_respects_the_budget(
     assert shorter.quality[0] == incumbent.quality[0]
 
 
-@native
 def test_wallet_bound_matches_all_subsets_and_reserves_active_collateral(
     now: datetime, tiny_graph: UniverseGraph
 ) -> None:
@@ -408,7 +402,6 @@ def test_wallet_bound_matches_all_subsets_and_reserves_active_collateral(
         assert ceiling == 41 + optimum
 
 
-@native
 def test_wallet_relaxation_declines_rolling_timeouts_and_oversized_tables(
     now: datetime, tiny_graph: UniverseGraph
 ) -> None:
@@ -431,7 +424,6 @@ def test_wallet_relaxation_declines_rolling_timeouts_and_oversized_tables(
         assert engine.collateral_bound(seconds) is None
 
 
-@native
 def test_infeasible_wallet_proposal_does_not_prove_a_route(
     now: datetime, tiny_graph: UniverseGraph
 ) -> None:
@@ -453,7 +445,6 @@ def test_infeasible_wallet_proposal_does_not_prove_a_route(
     assert result.total_reward_units == result.certificate.best_bound_units == 700
 
 
-@native
 def test_unproven_native_route_keeps_the_bound_without_running_the_event_model(
     now: datetime, tiny_graph: UniverseGraph, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -468,9 +459,7 @@ def test_unproven_native_route_keeps_the_bound_without_running_the_event_model(
         raise AssertionError("a supported route should not build the full event model")
 
     monkeypatch.setattr(NativeSearch, "exact", interrupted)
-    monkeypatch.setattr(
-        "eve_courier_optimizer.optimization.models.pickup_delivery.PickupDeliveryModel", unexpected
-    )
+    monkeypatch.setattr("tests.oracle.pickup_delivery.PickupDeliveryModel", unexpected)
     items = (make_contract(now, 1, 101, 103, volume=80), make_contract(now, 2, 101, 102, volume=80))
     p = RouteProblem.from_snapshot(
         make_snapshot(now, *items), tiny_graph, constraints(now, horizon=45)

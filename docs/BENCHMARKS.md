@@ -2,12 +2,13 @@
 
 ## Build from source
 
-[Download and extract the source](https://github.com/Pascal-Rat/Eve-Online_Routes_Optimizer/archive/refs/heads/main.zip).
-In the project folder, activate a Python 3.12+ virtual environment. Run `python -m pip install .`
-with a C++20 compiler, then `eve-courier web`. The [prebuilt wheels](../README.md) include the engine.
+For normal play use the [prebuilt wheels](../README.md). To build from source, install
+Python 3.12+, a C++20 compiler and the usual platform build tools. In a virtual environment,
+run `python -m pip install .` then `eve-courier web`.
 
-Without a compiler, set `EVE_COURIER_PORTABLE=1` before installing in a clean checkout.
-This uses Python for routing and insertion, with OR-Tools for exact optimization.
+CMake downloads a checksum-pinned OR-Tools C++ 9.15.6755 SDK on Linux x64, macOS
+(Apple Silicon or Intel) and Windows x64. To supply it locally, set `ORTOOLS_ROOT` to the
+extracted SDK directory before building. Python OR-Tools is only used for development.
 
 ## Plan from a scan
 
@@ -29,12 +30,15 @@ python -m pytest
 python -m benchmarks.run_frozen --time-limit 10
 python -m benchmarks.run_empire --time-limit 60 --workers 4
 python -m benchmarks.run_features
+python -m benchmarks.run_startup
 ```
 
 The feature checks compare gate paths, rewards and flight times with individual rules
 enabled and disabled. They replay recorded threats and cannot predict future camps.
+Run the startup command in fresh processes to measure the native solver load separately
+from model construction and search.
 
-On Linux, install `.[dev,native]` and run `bash tools/check_native.sh` for formatting,
+On Linux, install Clang and `.[dev,native]` and run `bash tools/check_native.sh` for formatting,
 static analysis and tests under AddressSanitizer and UndefinedBehaviorSanitizer.
 
 | Snapshot | Deep space transport | Blockade runner |
@@ -49,6 +53,7 @@ Run the first command on each revision with a fresh output filename, then compar
 ```bash
 python -m benchmarks.run_stress --time-limit 10 --seed 17 --workers 4 --output new.jsonl
 python -m benchmarks.compare_results --baseline old.jsonl --candidate new.jsonl
+python -m benchmarks.run_generalization --input-seeds {9301..9312} --solver-seed 47 --time-limit 5 --output maps.jsonl
 ```
 
 Check matching problem fingerprints, solver settings and `native_engine` availability.
