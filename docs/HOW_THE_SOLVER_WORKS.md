@@ -45,8 +45,11 @@ and your route pays 20M, another search could add at most 2M.
 out of time without verifying a route or ruling one out.
 
 Every proof covers the scanned jobs and your settings. **Limited jobs** means the search
-excluded candidates. The old 28-task limit is gone. Larger loads can take longer to prove.
+excluded candidates. Larger loads can take longer to prove.
 A timeout never proves a result. An equally profitable trip might be faster.
 
-[C++ search](../native/search.cpp) · [Solver](../src/eve_courier_optimizer/optimization/optimizer.py) ·
+[Solve sequence](../src/eve_courier_optimizer/optimization/route_optimizer.py) ·
+[Contract selection](../native/contract_selection.cpp) ·
+[Stop order](../native/stop_order_search.cpp) ·
+[Reward ceiling](../native/bounds/trip_flow_bound.cpp) ·
 [Route replay](../src/eve_courier_optimizer/verification/route_replay.py)

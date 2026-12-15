@@ -1,11 +1,11 @@
-from eve_courier_optimizer._native import Problem
+from eve_courier_optimizer._native import IndexedRouteProblem
 
 version: str
 
-class TourBound:
+class TripFlowBound:
     status_name: str
     upper_bound_units: int | None
-    proposal: list[int]
+    proposed_task_indices: list[int]
     wall_time_seconds: float
     branches: int
     conflicts: int
@@ -13,13 +13,13 @@ class TourBound:
     pairs: int
     cliques: int
 
-def bound_tour(
-    problem: Problem,
+def compute_trip_flow_bound(
+    problem: IndexedRouteProblem,
     incumbent: list[int] | None,
     seconds: float,
     seed: int,
     workers: int,
     log: bool,
-    rejected: list[list[int]],
+    infeasible_selections: list[list[int]],
     /,
-) -> TourBound: ...
+) -> TripFlowBound: ...

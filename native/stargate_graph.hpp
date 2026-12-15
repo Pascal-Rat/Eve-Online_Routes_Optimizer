@@ -9,14 +9,14 @@
 namespace courier {
 // Python supplies policy-filtered neighbors in EVE ID order. Keep that order
 // when compressing the graph so equally short paths stay deterministic.
-class Gates {
+class StargateGraph {
     using Id = std::int64_t;
     std::unordered_map<Id, int> index;
     std::vector<Id> ids;
     std::vector<std::vector<int>> edges;
 
-    std::vector<int> traverse(int start, int radius, int target = -1,
-                              std::vector<int>* parent = nullptr) const {
+    std::vector<int> breadthFirstSearch(int start, int radius, int target = -1,
+                                        std::vector<int>* parent = nullptr) const {
         std::vector<int> hops(ids.size(), -1);
         std::vector<int> queue{start};
         queue.reserve(ids.size());
@@ -36,7 +36,7 @@ class Gates {
     }
 
   public:
-    explicit Gates(const std::unordered_map<Id, std::vector<Id>>& graph) {
+    explicit StargateGraph(const std::unordered_map<Id, std::vector<Id>>& graph) {
         edges.resize(graph.size());
         for (const auto& [id, _] : graph) {
             index.emplace(id, int(ids.size()));
@@ -49,10 +49,10 @@ class Gates {
         }
     }
 
-    std::unordered_map<Id, int> distances(Id source, const std::vector<Id>& targets) const {
+    std::unordered_map<Id, int> jumpDistances(Id source, const std::vector<Id>& targets) const {
         std::unordered_map<Id, int> result;
         if (!index.contains(source) || targets.empty()) return result;
-        auto hops = traverse(index.at(source), int(ids.size()));
+        auto hops = breadthFirstSearch(index.at(source), int(ids.size()));
         for (auto id : targets) {
             auto it = index.find(id);
             if (it != index.end() && hops[it->second] >= 0) result[id] = hops[it->second];
@@ -60,20 +60,20 @@ class Gates {
         return result;
     }
 
-    std::vector<Id> reachable(Id source, int radius) const {
+    std::vector<Id> reachableSystems(Id source, int radius) const {
         if (!index.contains(source)) return {};
-        auto hops = traverse(index.at(source), radius);
+        auto hops = breadthFirstSearch(index.at(source), radius);
         std::vector<Id> result;
         for (std::size_t i = 0; i < ids.size(); ++i)
             if (hops[i] >= 0) result.push_back(ids[i]);
         return result;
     }
 
-    std::optional<std::vector<Id>> path(Id source, Id destination) const {
+    std::optional<std::vector<Id>> shortestPath(Id source, Id destination) const {
         if (!index.contains(source) || !index.contains(destination)) return std::nullopt;
         int start = index.at(source), target = index.at(destination);
         std::vector<int> parent(ids.size(), -1);
-        auto hops = traverse(start, int(ids.size()), target, &parent);
+        auto hops = breadthFirstSearch(start, int(ids.size()), target, &parent);
         if (hops[target] < 0) return std::nullopt;
         std::vector<Id> result;
         for (int i = target; i >= 0; i = parent[i])

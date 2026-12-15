@@ -1,0 +1,148 @@
+#include "stop_order_search.hpp"
+#include <numeric>
+
+namespace courier {
+namespace {
+// A selection keeps only jobs that can still fit alongside its chosen prefix.
+struct SelectionBranch {
+    std::vector<int> candidates;
+    Amount reward, remainingCollateral, potentialReward;
+    int nextCandidate = 0;
+};
+
+class ContractSelectionSearch {
+    const IndexedRouteProblem& problem;
+    Clock::time_point deadline;
+    CrossingLowerBound crossings;
+    StopOrderSearch stopOrder;
+    std::vector<int> selectedTasks;
+    Amount bestReward;
+    std::optional<VisitSequence> route;
+    std::uint64_t feasibilityChecks = 0;
+    InfeasibleSelections infeasibleSelections;
+
+    void checkDeadline() const {
+        if (Clock::now() >= deadline) throw SearchTimeout{};
+    }
+
+    bool canFitSelection(int selectedCount, int minimumTaskCount) {
+        if (++feasibilityChecks % 512 == 0) checkDeadline();
+        int limit = problem.jumpBudget(minimumTaskCount);
+        if (limit < 0) return false;
+        auto tasks = std::span(selectedTasks).first(selectedCount);
+        // Until the selection could win, a necessary condition is enough.
+        // On large maps direct order checks also help eliminate remote jobs.
+        if (selectedCount < minimumTaskCount && !crossings.empty())
+            return crossings.canFitJumpBudget(0, limit, [&](auto add) {
+                for (int i : tasks)
+                    add(i, false);
+            });
+        return stopOrder.findFeasibleOrder(tasks, limit);
+    }
+
+    // Jobs are sorted by reward. Reserve service time for the fewest additional
+    // jobs that could beat the incumbent, counting the candidate only once.
+    SelectionBranch buildSelectionBranch(int selectedCount, std::span<const int> candidates,
+                                         Amount reward, Amount remainingCollateral) {
+        SelectionBranch result{{}, reward, remainingCollateral, reward};
+        std::vector<Amount> rewardPrefix;
+        rewardPrefix.reserve(candidates.size() + 1);
+        rewardPrefix.push_back(reward);
+        for (int j : candidates)
+            rewardPrefix.push_back(rewardPrefix.back() + problem.tasks[j].reward);
+        auto minimumJobsToBeat = [&](Amount target) {
+            return int(std::upper_bound(rewardPrefix.begin(), rewardPrefix.end(), target) -
+                       rewardPrefix.begin());
+        };
+        for (int i = 0; i < int(candidates.size()); ++i) {
+            if (result.potentialReward + (rewardPrefix.back() - rewardPrefix[i]) <= bestReward)
+                break;
+            int j = candidates[i];
+            const auto& job = problem.tasks[j];
+            if (!problem.rollingCollateral && job.collateral > remainingCollateral) continue;
+            int otherJobsNeeded = minimumJobsToBeat(bestReward - job.reward);
+            int jobsNeeded =
+                otherJobsNeeded <= i ? otherJobsNeeded + 1 : minimumJobsToBeat(bestReward);
+            selectedTasks[selectedCount] = j;
+            if (!canFitSelection(selectedCount + 1, selectedCount + jobsNeeded)) {
+                // A failed full manifest rules out every superset. A partial
+                // test reserved time for future jobs, so its failure cannot.
+                if (jobsNeeded == 1 && infeasibleSelections.size() < 256)
+                    infeasibleSelections.emplace_back(selectedTasks.begin() +
+                                                          problem.mandatoryCount,
+                                                      selectedTasks.begin() + selectedCount + 1);
+                continue;
+            }
+            if (reward + job.reward > bestReward) {
+                bestReward = reward + job.reward;
+                route = stopOrder.route;
+            }
+            result.candidates.push_back(j);
+            result.potentialReward += job.reward;
+        }
+        return result;
+    }
+
+    void exploreSelections() {
+        std::vector<int> candidates(problem.tasks.size() - problem.mandatoryCount);
+        std::iota(candidates.begin(), candidates.end(), problem.mandatoryCount);
+        std::vector<SelectionBranch> stack;
+        stack.push_back(
+            buildSelectionBranch(problem.mandatoryCount, candidates, problem.committedReward,
+                                 problem.collateralBudget - problem.reservedCollateral));
+        while (!stack.empty()) {
+            auto& current = stack.back();
+            if (current.potentialReward <= bestReward ||
+                current.nextCandidate == int(current.candidates.size())) {
+                stack.pop_back();
+                continue;
+            }
+            int j = current.candidates[current.nextCandidate++];
+            const auto& job = problem.tasks[j];
+            current.potentialReward -= job.reward;
+            int selectedCount = problem.mandatoryCount + int(stack.size());
+            selectedTasks[selectedCount - 1] = j;
+            stack.push_back(buildSelectionBranch(
+                selectedCount, std::span(current.candidates).subspan(current.nextCandidate),
+                current.reward + job.reward,
+                current.remainingCollateral - (problem.rollingCollateral ? 0 : job.collateral)));
+        }
+    }
+
+  public:
+    ContractSelectionSearch(const IndexedRouteProblem& problem, Amount rewardFloor, double seconds)
+        : problem(problem), deadline(searchDeadline(seconds)), crossings(problem, deadline),
+          stopOrder(problem, deadline, crossings), selectedTasks(problem.tasks.size()),
+          bestReward(rewardFloor) {
+        std::iota(selectedTasks.begin(), selectedTasks.begin() + problem.mandatoryCount, 0);
+    }
+
+    std::pair<RewardSearchResult, InfeasibleSelections> maximizeReward() {
+        try {
+            checkDeadline();
+            if (bestReward < 0) {
+                if (!canFitSelection(problem.mandatoryCount, problem.mandatoryCount))
+                    return {RewardSearchResult{true, -1, std::nullopt, stopOrder.states},
+                            InfeasibleSelections{}};
+                bestReward = problem.committedReward;
+                route = stopOrder.route;
+            }
+            exploreSelections();
+            checkDeadline();
+            return {RewardSearchResult{true, bestReward, std::move(route), stopOrder.states},
+                    InfeasibleSelections{}};
+        } catch (const SearchTimeout&) {
+            return {RewardSearchResult{false, bestReward, std::move(route), stopOrder.states},
+                    std::move(infeasibleSelections)};
+        }
+    }
+};
+} // namespace
+
+std::pair<RewardSearchResult, InfeasibleSelections>
+IndexedRouteProblem::maximizeReward(Amount rewardFloor, double seconds) const {
+    if (rewardFloor < -1 || rewardFloor > (Amount{1} << 62))
+        throw std::invalid_argument("invalid reward floor");
+    return ContractSelectionSearch(*this, rewardFloor, seconds).maximizeReward();
+}
+} // namespace courier

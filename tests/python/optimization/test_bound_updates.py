@@ -14,7 +14,7 @@ from ortools.sat.python import cp_model
 # The response solution sequence exists at runtime but is untyped in OR-Tools 9.15.
 from eve_courier_optimizer.domain import ProofStatus
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
-from eve_courier_optimizer.optimization.search.native import NativeSearch
+from eve_courier_optimizer.optimization.native_route_solver import NativeRouteSolver
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from tests.oracle.reward import RewardBoundRecorder
@@ -83,11 +83,11 @@ def test_interrupted_tour_keeps_only_explicit_bounds(
         tiny_graph,
         constraints(now, collateral=100),
     )
-    monkeypatch.setattr(RouteOptimizer, "_native_search", Mock())
+    monkeypatch.setattr(RouteOptimizer, "_run_reward_search", Mock())
     result = Mock(
         status_name="UNKNOWN",
         upper_bound_units=ceiling,
-        proposal=[],
+        proposed_task_indices=[],
         pairs=0,
         cliques=0,
         branches=0,
@@ -95,7 +95,7 @@ def test_interrupted_tour_keeps_only_explicit_bounds(
         routed_systems=2,
         wall_time_seconds=0.01,
     )
-    monkeypatch.setattr(NativeSearch, "system_bound", Mock(return_value=result))
+    monkeypatch.setattr(NativeRouteSolver, "compute_trip_flow_bound", Mock(return_value=result))
     plan = RouteOptimizer(p, tiny_graph, config=SolverConfig(max_time_seconds=0.2)).solve()
     assert plan.certificate.feasibility_verified
     assert plan.total_reward_units == 100 and plan.certificate.best_bound_units == expected

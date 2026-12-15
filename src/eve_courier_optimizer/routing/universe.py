@@ -9,7 +9,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Final
 
-from eve_courier_optimizer._native import Gates
+from eve_courier_optimizer._native import StargateGraph
 from eve_courier_optimizer.domain import SecurityBand, SecurityPolicy, security_band
 
 from .static_data import Region as Region
@@ -78,7 +78,7 @@ class UniverseGraph:
         self._reset_caches()
 
     def _reset_caches(self) -> None:
-        self._policy_graphs: OrderedDict[PolicyKey, Gates] = OrderedDict()
+        self._policy_graphs: OrderedDict[PolicyKey, StargateGraph] = OrderedDict()
         self._matrix_cache: OrderedDict[
             tuple[PolicyKey, tuple[int, ...]], dict[tuple[int, int], int]
         ] = OrderedDict()
@@ -240,7 +240,7 @@ class UniverseGraph:
         system = self._systems.get(system_id)
         return system is not None and policy.permits(system_id, system.security_status)
 
-    def _permitted_graph(self, policy: SecurityPolicy) -> Gates:
+    def _permitted_graph(self, policy: SecurityPolicy) -> StargateGraph:
         key = _policy_key(policy)
         cached = self._policy_graphs.get(key)
         if cached is not None:
@@ -255,7 +255,7 @@ class UniverseGraph:
             node: tuple(neighbor for neighbor in self._adjacency[node] if neighbor in allowed)
             for node in allowed
         }
-        graph = Gates(adjacency)
+        graph = StargateGraph(adjacency)
         self._policy_graphs[key] = graph
         if len(self._policy_graphs) > 8:
             self._policy_graphs.popitem(last=False)
@@ -267,7 +267,7 @@ class UniverseGraph:
         targets: Iterable[int],
         policy: SecurityPolicy,
     ) -> dict[int, int]:
-        return self._permitted_graph(policy).distances(source, list(targets))
+        return self._permitted_graph(policy).jump_distances(source, list(targets))
 
     def reachable_system_ids(
         self,
@@ -280,7 +280,7 @@ class UniverseGraph:
         if max_jumps < 0:
             raise ValueError("max_jumps cannot be negative")
         radius = min(max_jumps, len(self._systems))
-        return frozenset(self._permitted_graph(policy).reachable(source, radius))
+        return frozenset(self._permitted_graph(policy).reachable_systems(source, radius))
 
     def reachable_region_ids(
         self,
@@ -312,7 +312,7 @@ class UniverseGraph:
         if key in self._path_cache:
             self._path_cache.move_to_end(key)
             return self._path_cache[key]
-        nodes = self._permitted_graph(policy).path(source, destination)
+        nodes = self._permitted_graph(policy).shortest_path(source, destination)
         path = tuple(nodes) if nodes is not None else None
         self._path_cache[key] = path
         if len(self._path_cache) > 2_048:

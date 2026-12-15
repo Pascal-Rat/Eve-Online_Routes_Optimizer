@@ -14,7 +14,7 @@ from eve_courier_optimizer.routing.security import security_policy_to_dict
 from eve_courier_optimizer.verification.route_replay import VerifiedRoute
 
 if TYPE_CHECKING:
-    from eve_courier_optimizer._bounds import TourBound
+    from eve_courier_optimizer._bounds import TripFlowBound
 
 
 def canonical_problem_sha256(problem: RouteProblem) -> str:
@@ -109,17 +109,17 @@ def optimality_claim(problem: RouteProblem) -> str:
 
 
 @dataclass(slots=True)
-class SearchEvidence:
+class RewardSearchState:
     incumbent: VerifiedRoute | None
     upper_bound_units: int | None
     solver_status: str
     proven_infeasible: bool = False
     reference_verified: bool = False
     wall_time_seconds: float = 0.0
-    master: TourBound | None = None
-    compact_seconds: float = 0.0
+    trip_flow_bound: TripFlowBound | None = None
+    native_search_seconds: float = 0.0
 
-    def tighten(self, bound: int | None) -> None:
+    def tighten_reward_bound(self, bound: int | None) -> None:
         if bound is not None:
             self.upper_bound_units = (
                 min(bound, self.upper_bound_units) if self.upper_bound_units is not None else bound
@@ -131,7 +131,7 @@ class SearchEvidence:
         ):
             raise RuntimeError("reward bound contradicts a verified incumbent")
 
-    def consider(self, candidate: VerifiedRoute) -> None:
+    def consider_route(self, candidate: VerifiedRoute) -> None:
         if self.incumbent is None or candidate.quality > self.incumbent.quality:
             self.incumbent = candidate
 
@@ -147,9 +147,9 @@ class SearchEvidence:
         )
 
 
-def certify(
+def build_solve_result(
     problem: RouteProblem,
-    search: SearchEvidence,
+    search: RewardSearchState,
 ) -> SolveResult:
     simulation = search.incumbent.simulation if search.incumbent else None
     objective = simulation.total_reward_units if simulation else None
@@ -165,7 +165,7 @@ def certify(
         status = ProofStatus.FEASIBLE_NOT_PROVEN
     else:
         status = ProofStatus.UNKNOWN
-    relaxation = search.master
+    trip_flow = search.trip_flow_bound
     solver_name = "Native courier search"
     solver_version = __version__
     if search.solver_status == "TRIVIAL_BOUND_MATCHED":
@@ -175,7 +175,7 @@ def certify(
 
         solver_name = "OR-Tools CP-SAT"
         solver_version = version
-    master_seconds = relaxation.wall_time_seconds if relaxation else 0.0
+    trip_flow_seconds = trip_flow.wall_time_seconds if trip_flow else 0.0
     certificate = OptimalityCertificate(
         status=status,
         solver_status=search.solver_status,
@@ -189,19 +189,19 @@ def certify(
         solver_name=solver_name,
         solver_version=solver_version,
         wall_time_seconds=search.wall_time_seconds,
-        branches=relaxation.branches if relaxation else 0,
-        conflicts=relaxation.conflicts if relaxation else 0,
+        branches=trip_flow.branches if trip_flow else 0,
+        conflicts=trip_flow.conflicts if trip_flow else 0,
         scope_untruncated=problem.scope.is_untruncated,
         feasibility_verified=simulation is not None,
         independent_reference_verified=search.reference_verified,
         claim=optimality_claim(problem),
-        system_relaxation_status=relaxation.status_name if relaxation else None,
-        system_relaxation_bound_units=relaxation.upper_bound_units if relaxation else None,
-        system_relaxation_wall_time_seconds=master_seconds,
-        system_relaxation_systems=relaxation.routed_systems if relaxation else 0,
-        incompatibility_pairs=relaxation.pairs if relaxation else 0,
-        incompatibility_cliques=relaxation.cliques if relaxation else 0,
-        compact_search_seconds=search.compact_seconds,
+        system_relaxation_status=trip_flow.status_name if trip_flow else None,
+        system_relaxation_bound_units=trip_flow.upper_bound_units if trip_flow else None,
+        system_relaxation_wall_time_seconds=trip_flow_seconds,
+        system_relaxation_systems=trip_flow.routed_systems if trip_flow else 0,
+        incompatibility_pairs=trip_flow.pairs if trip_flow else 0,
+        incompatibility_cliques=trip_flow.cliques if trip_flow else 0,
+        compact_search_seconds=search.native_search_seconds,
     )
     return SolveResult(
         selected_contract_ids=search.incumbent.selected_contract_ids if search.incumbent else (),

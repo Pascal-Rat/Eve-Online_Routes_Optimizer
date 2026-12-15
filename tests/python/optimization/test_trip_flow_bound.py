@@ -8,7 +8,7 @@ import pytest
 
 from benchmarks.run_generalization import prepare_generated_case
 from eve_courier_optimizer.domain import CollateralMode, TravelTimeModel
-from eve_courier_optimizer.optimization.search.native import NativeSearch
+from eve_courier_optimizer.optimization.native_route_solver import NativeRouteSolver
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from eve_courier_optimizer.verification.route_replay import simulate_and_verify
@@ -22,19 +22,23 @@ from tests.support.scenarios import reward_constraints as constraints
 )
 def test_repeated_trips_tighten_the_independent_tour_bound(seed: int, optimum: int) -> None:
     _, graph, p = prepare_generated_case(seed)
-    engine = NativeSearch.prepare(p, graph)
-    route = engine.construct()
+    engine = NativeRouteSolver.from_problem(p, graph)
+    route = engine.build_initial_route()
     assert route is not None
     oracle = SystemTourModel(p)
     oracle.install_incumbent(route)
     reference = oracle.solve(max_time_seconds=5, random_seed=47)
-    answer = engine.system_bound(route, deadline=inf, limit=5, seed=47, workers=1, log=False)
+    answer = engine.compute_trip_flow_bound(
+        route, deadline=inf, limit=5, seed=47, workers=1, log=False
+    )
     assert reference.status_name == "OPTIMAL" and reference.upper_bound_units is not None
     assert answer.status_name in {"FEASIBLE", "OPTIMAL"}
     assert answer.upper_bound_units is not None
     assert optimum <= answer.upper_bound_units <= reference.upper_bound_units
     jobs = {j.contract_id: j.reward_units for j in p.contracts}
-    proposal = p.committed_reward_units + sum(jobs[engine.contracts[i]] for i in answer.proposal)
+    proposal = p.committed_reward_units + sum(
+        jobs[cid] for cid in engine.contract_ids_for_tasks(answer.proposed_task_indices)
+    )
     assert proposal <= answer.upper_bound_units
     if answer.status_name == "OPTIMAL":
         assert proposal == answer.upper_bound_units
@@ -51,23 +55,25 @@ def test_whole_return_trips_limit_cargo(
         tiny_graph,
         replace(constraints(now, horizon=horizon), travel=TravelTimeModel(1, 0)),
     )
-    engine = NativeSearch.prepare(p, tiny_graph)
-    bound = engine.system_bound(None, deadline=inf, limit=2, seed=1, workers=1, log=False)
+    engine = NativeRouteSolver.from_problem(p, tiny_graph)
+    bound = engine.compute_trip_flow_bound(
+        None, deadline=inf, limit=2, seed=1, workers=1, log=False
+    )
     assert bound.upper_bound_units == expected
 
 
-def test_bad_proposal_index_is_rejected_before_native_access(
+def test_invalid_incumbent_visit_is_rejected_before_native_access(
     now: datetime, tiny_graph: UniverseGraph
 ) -> None:
-    from eve_courier_optimizer._bounds import bound_tour
+    from eve_courier_optimizer._bounds import compute_trip_flow_bound
 
     p = RouteProblem.from_snapshot(
         make_snapshot(now, make_contract(now, 1, 101, 103)), tiny_graph, constraints(now)
     )
-    engine = NativeSearch.prepare(p, tiny_graph)
+    engine = NativeRouteSolver.from_problem(p, tiny_graph)
     for code in (0, -(2**31), 2):
         with pytest.raises(ValueError, match="invalid incumbent"):
-            bound_tour(engine.engine, [code], 1, 1, 1, False, [])
+            compute_trip_flow_bound(engine.indexed_problem, [code], 1, 1, 1, False, [])
 
 
 def test_replay_rejects_nonexistent_shortcut(
@@ -76,7 +82,7 @@ def test_replay_rejects_nonexistent_shortcut(
     p = RouteProblem.from_snapshot(
         make_snapshot(now, make_contract(now, 1, 101, 103)), tiny_graph, constraints(now)
     )
-    seed = NativeSearch.prepare(p, tiny_graph).construct()
+    seed = NativeRouteSolver.from_problem(p, tiny_graph).build_initial_route()
     assert seed and seed.selected_contract_ids == (1,)
     original = tiny_graph.shortest_path
 
@@ -99,37 +105,39 @@ def test_directed_return_cost_does_not_remove_a_feasible_haul(
         constraints(now, horizon=125),
     )
     directed = {(s, d): 5 * (d - s) if d >= s else s - d for s in (1, 2, 3) for d in (1, 2, 3)}
-    engine = NativeSearch.prepare(replace(p, jump_matrix=directed), tiny_graph)
-    assert engine.batches(None, 1) is None
+    engine = NativeRouteSolver.from_problem(replace(p, jump_matrix=directed), tiny_graph)
+    assert engine.solve_single_lane(None, 1) is None
     optimum = sum(job.reward_units for job in p.contracts)
-    assert engine.exact(None, 1).upper_bound_units == optimum
-    answer = engine.system_bound(None, deadline=inf, limit=2, seed=1, workers=1, log=False)
+    assert engine.maximize_reward(None, 1).upper_bound_units == optimum
+    answer = engine.compute_trip_flow_bound(
+        None, deadline=inf, limit=2, seed=1, workers=1, log=False
+    )
     assert answer.upper_bound_units == optimum
 
 
 def test_native_search_keeps_system_indices_beyond_the_memoization_key() -> None:
-    from eve_courier_optimizer._native import Problem
+    from eve_courier_optimizer._native import IndexedRouteProblem
 
-    problem = Problem(
-        distance=[[abs(i - j) for i in range(257)] for j in range(257)],
-        jobs=[(256, 0, 1, 1, 100, 520, 520, 0)],
-        finish=0,
-        horizon=520,
-        jump=1,
-        service=1,
-        parcels=1,
-        cargo=1,
-        collateral=1,
-        rolling=False,
+    problem = IndexedRouteProblem(
+        jump_distances=[[abs(i - j) for i in range(257)] for j in range(257)],
+        tasks=[(256, 0, 1, 1, 100, 520, 520, 0)],
+        finish_system=0,
+        horizon_seconds=520,
+        seconds_per_jump=1,
+        service_seconds=1,
+        parcel_limit=1,
+        cargo_capacity=1,
+        collateral_budget=1,
+        rolling_collateral=False,
     )
-    (complete, reward, route, _), _ = problem.exact(-1, 1)
+    (complete, reward, route, _), _ = problem.maximize_reward(-1, 1)
     assert complete and reward == 100 and route == [1, -1]
 
 
 def test_rejected_group_closes_gap_left_by_pairwise_checks(
     now: datetime, tiny_graph: UniverseGraph
 ) -> None:
-    from eve_courier_optimizer._bounds import bound_tour
+    from eve_courier_optimizer._bounds import compute_trip_flow_bound
 
     # Each pickup takes one second. Any two fit before expiry, all three cannot.
     jobs = [
@@ -141,12 +149,12 @@ def test_rejected_group_closes_gap_left_by_pairwise_checks(
     p = RouteProblem.from_snapshot(
         make_snapshot(now, *jobs), tiny_graph, constraints(now, mode=CollateralMode.ROLLING)
     )
-    native = NativeSearch.prepare(p, tiny_graph)
-    exact = native.exact(None, 1)
+    native = NativeRouteSolver.from_problem(p, tiny_graph)
+    exact = native.maximize_reward(None, 1)
     assert exact.complete and exact.objective_units == 200
-    before = bound_tour(native.engine, None, 1, 1, 1, False, [])
-    after = bound_tour(native.engine, None, 1, 1, 1, False, [[0, 1, 2]])
+    before = compute_trip_flow_bound(native.indexed_problem, None, 1, 1, 1, False, [])
+    after = compute_trip_flow_bound(native.indexed_problem, None, 1, 1, 1, False, [[0, 1, 2]])
     assert before.pairs == 0 and before.upper_bound_units == 300
     assert after.upper_bound_units == exact.objective_units
     with pytest.raises(ValueError, match="invalid rejected job"):
-        bound_tour(native.engine, None, 1, 1, 1, False, [[3]])
+        compute_trip_flow_bound(native.indexed_problem, None, 1, 1, 1, False, [[3]])

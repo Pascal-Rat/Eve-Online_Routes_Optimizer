@@ -151,8 +151,8 @@ def test_dense_exact_solve_records_and_uses_bound_strengthening(
     tiny_graph: UniverseGraph,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(RouteOptimizer, "_native_search", Mock())
-    # Exercise the system-master certificate; compact batch certificates have separate coverage.
+    monkeypatch.setattr(RouteOptimizer, "_run_reward_search", Mock())
+    # Exercise the trip flow certificate. Single-lane proofs have separate coverage.
     contracts = tuple(
         make_contract(now, contract_id, 101, 103, volume=1, collateral=1, reward=100)
         for contract_id in range(1, 21)

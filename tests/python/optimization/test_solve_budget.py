@@ -7,8 +7,8 @@ import pytest
 
 from eve_courier_optimizer.domain import ProofStatus
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
-from eve_courier_optimizer.optimization.search.native import NativeSearch
-from eve_courier_optimizer.optimization.solver_config import SearchBudget
+from eve_courier_optimizer.optimization.native_route_solver import NativeRouteSolver
+from eve_courier_optimizer.optimization.solver_config import SolveBudget
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from eve_courier_optimizer.verification.exhaustive_optimum import solve_exhaustively
@@ -20,18 +20,18 @@ from tests.support.scenarios import optimizer_constraints as constraints
 def test_budget_uses_one_deadline_and_caps_each_phase(monkeypatch: pytest.MonkeyPatch) -> None:
     clock = [100.0]
     monkeypatch.setattr("time.perf_counter", lambda: clock[0])
-    budget = SearchBudget(10)
+    budget = SolveBudget(10)
     assert budget.remaining(20) == 10
-    assert budget.improvement_deadline() == 102.5
-    assert budget.proof_seconds(20) == 5
-    assert budget.proof_seconds(2) == 8
-    assert budget.proof_seconds(0) == 10
+    assert budget.initial_repair_deadline() == 102.5
+    assert budget.exact_search_seconds(20) == 5
+    assert budget.exact_search_seconds(2) == 8
+    assert budget.exact_search_seconds(0) == 10
     clock[0] += 7
     assert budget.remaining(20) == 3
     assert budget.remaining(2) == 2
     clock[0] += 4
     assert budget.expired() and budget.remaining() == 0
-    assert SearchBudget(None).remaining(20) == 20
+    assert SolveBudget(None).remaining(20) == 20
 
 
 def test_expiration_after_construction_keeps_incumbent_and_skips_later_search(
@@ -42,12 +42,12 @@ def test_expiration_after_construction_keeps_incumbent_and_skips_later_search(
         tiny_graph,
         constraints(now, horizon=50, collateral=100),
     )
-    incumbent = NativeSearch.prepare(problem, tiny_graph).construct()
+    incumbent = NativeRouteSolver.from_problem(problem, tiny_graph).build_initial_route()
     assert incumbent is not None
     clock = [100.0]
     monkeypatch.setattr("time.perf_counter", lambda: clock[0])
 
-    def construct(builder: NativeSearch, *, deadline: float) -> VerifiedRoute:
+    def build_initial_route(builder: NativeRouteSolver, *, deadline: float) -> VerifiedRoute:
         assert deadline == 110
         clock[0] = 111
         return incumbent
@@ -55,9 +55,9 @@ def test_expiration_after_construction_keeps_incumbent_and_skips_later_search(
     def forbidden(*args: object, **kwargs: object) -> Never:
         raise AssertionError("an expired solve started another search phase")
 
-    monkeypatch.setattr(NativeSearch, "construct", construct)
-    monkeypatch.setattr(NativeSearch, "exact", forbidden)
-    monkeypatch.setattr(NativeSearch, "system_bound", forbidden)
+    monkeypatch.setattr(NativeRouteSolver, "build_initial_route", build_initial_route)
+    monkeypatch.setattr(NativeRouteSolver, "maximize_reward", forbidden)
+    monkeypatch.setattr(NativeRouteSolver, "compute_trip_flow_bound", forbidden)
     result = RouteOptimizer(problem, tiny_graph, config=SolverConfig(max_time_seconds=10)).solve()
     assert result.total_reward_units == incumbent.simulation.total_reward_units
     assert result.certificate.feasibility_verified
@@ -83,12 +83,12 @@ def test_expired_tour_does_not_report_default_zero(
         tiny_graph,
         constraints(now, collateral=100),
     )
-    native = NativeSearch.prepare(problem, tiny_graph)
-    result = native.system_bound(
-        native.construct(), deadline=0, limit=1, seed=0, workers=1, log=False
+    native = NativeRouteSolver.from_problem(problem, tiny_graph)
+    result = native.compute_trip_flow_bound(
+        native.build_initial_route(), deadline=0, limit=1, seed=0, workers=1, log=False
     )
     assert result.status_name == "UNKNOWN" and result.upper_bound_units is None
-    assert not result.proposal and result.wall_time_seconds == 0
+    assert not result.proposed_task_indices and result.wall_time_seconds == 0
 
 
 def test_trivial_reward_proof_skips_other_searches(

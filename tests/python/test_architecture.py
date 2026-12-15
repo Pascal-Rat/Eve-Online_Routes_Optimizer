@@ -88,9 +88,9 @@ def test_dependencies_follow_domain_and_interface_boundaries() -> None:
                 and local != "optimization"
             ):
                 violations.append(f"{relative} bypasses the public optimizer")
-            if relative.parts[:2] == ("optimization", "search") and local in {
+            if relative.parts[:2] == ("optimization", "native_route_solver") and local in {
                 "optimization",
-                "optimization.optimizer",
+                "optimization.route_optimizer",
                 "optimization.proof_certificate",
             }:
                 violations.append(f"{relative} depends on its caller: {dependency}")

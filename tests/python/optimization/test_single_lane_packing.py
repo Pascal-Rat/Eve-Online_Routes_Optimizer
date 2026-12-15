@@ -10,7 +10,7 @@ from ortools.sat.python import cp_model
 
 from eve_courier_optimizer.domain import ActiveShipment, CollateralMode, TravelTimeModel
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
-from eve_courier_optimizer.optimization.search.native import NativeSearch
+from eve_courier_optimizer.optimization.native_route_solver import NativeRouteSolver
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from eve_courier_optimizer.verification.exhaustive_optimum import solve_exhaustively
@@ -48,9 +48,9 @@ def test_batches_match_exhaustive_optima_across_route_shapes(
             travel=TravelTimeModel(10, rng.choice((0, 2, 5))),
         )
         p = RouteProblem.from_snapshot(make_snapshot(now, *items), tiny_graph, c)
-        native = NativeSearch.prepare(p, tiny_graph)
+        native = NativeRouteSolver.from_problem(p, tiny_graph)
         assert native is not None
-        answer = native.batches(None, 2)
+        answer = native.solve_single_lane(None, 2)
         if not p.contracts:
             assert answer is None
             continue
@@ -72,8 +72,8 @@ def test_batch_guards_preserve_general_solver_cases(
     )
 
     def unsupported(problem: RouteProblem) -> bool:
-        engine = NativeSearch.prepare(problem, tiny_graph)
-        return engine.batches(None, 1) is None
+        engine = NativeRouteSolver.from_problem(problem, tiny_graph)
+        return engine.solve_single_lane(None, 1) is None
 
     for c in (
         replace(p.constraints, collateral_mode=CollateralMode.ROLLING),
@@ -95,12 +95,12 @@ def test_batch_guards_preserve_general_solver_cases(
         assert unsupported(
             RouteProblem.from_snapshot(make_snapshot(now, *items), tiny_graph, constraints(now))
         )
-    engine = NativeSearch.prepare(p, tiny_graph)
+    engine = NativeRouteSolver.from_problem(p, tiny_graph)
     assert engine is not None
-    answer = engine.batches(None, 0)
+    answer = engine.solve_single_lane(None, 0)
     assert answer is not None and not answer.complete and answer.upper_bound_units is None
     with pytest.raises(ValueError):
-        engine.batches(None, -1)
+        engine.solve_single_lane(None, -1)
 
 
 def test_dense_batch_proof_avoids_full_event_model(

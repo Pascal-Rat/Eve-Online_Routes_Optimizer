@@ -22,7 +22,7 @@ from eve_courier_optimizer.domain import (
     TravelTimeModel,
 )
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
-from eve_courier_optimizer.optimization.search.native import NativeSearch
+from eve_courier_optimizer.optimization.native_route_solver import NativeRouteSolver
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from eve_courier_optimizer.verification.exhaustive_optimum import solve_exhaustively
@@ -106,7 +106,7 @@ def test_resource_work_preserves_rolling_and_active_shipments(
         solver = cp_model.CpSolver()
         solver.parameters.num_search_workers = 1
         status = solver.solve(oracle.model)
-        bound = NativeSearch.prepare(problem, tiny_graph).system_bound(
+        bound = NativeRouteSolver.from_problem(problem, tiny_graph).compute_trip_flow_bound(
             None, deadline=math.inf, limit=3, seed=case, workers=1, log=False
         )
         result = RouteOptimizer(problem, tiny_graph).solve()
@@ -160,7 +160,7 @@ def test_insertion_uses_shared_haul_and_respects_capacity(
         tiny_graph,
         replace(constraints(now, horizon=50), max_simultaneous_contracts=parcel_limit),
     )
-    incumbent = NativeSearch.prepare(problem, tiny_graph).construct()
+    incumbent = NativeRouteSolver.from_problem(problem, tiny_graph).build_initial_route()
     assert incumbent is not None
     assert incumbent.simulation.report.valid and incumbent.quality[0] == expected_reward
 
@@ -179,7 +179,7 @@ def test_complete_hints_are_feasible_with_waypoints_and_resources(
             max_simultaneous_contracts=1,
         ),
     )
-    incumbent = NativeSearch.prepare(problem, tiny_graph).construct()
+    incumbent = NativeRouteSolver.from_problem(problem, tiny_graph).build_initial_route()
     assert incumbent is not None and incumbent.simulation.report.valid
     route = PickupDeliveryModel(problem)
     route.install_incumbent(incumbent)
@@ -248,7 +248,7 @@ def test_duration_search_cannot_replace_a_faster_verified_incumbent(
         tiny_graph,
         constraints(now, horizon=100, collateral=200),
     )
-    incumbent = NativeSearch.prepare(problem, tiny_graph).construct()
+    incumbent = NativeRouteSolver.from_problem(problem, tiny_graph).build_initial_route()
     assert incumbent is not None and incumbent.simulation.finish_seconds == 44
     sequential = tuple(
         PlannedAction(action, cid)
@@ -258,8 +258,8 @@ def test_duration_search_cannot_replace_a_faster_verified_incumbent(
     slower = simulate_and_verify(problem, tiny_graph, sequential, incumbent.selected_contract_ids)
     assert slower.report.valid and slower.finish_seconds == 84
     monkeypatch.setattr(
-        NativeSearch,
-        "shorten",
+        NativeRouteSolver,
+        "minimize_manifest_jumps",
         Mock(return_value=(VerifiedRoute(incumbent.selected_contract_ids, slower, problem), True)),
     )
     result = RouteOptimizer(problem, tiny_graph, config=SolverConfig(max_time_seconds=5)).solve()
@@ -290,12 +290,12 @@ def test_reconstruction_replaces_blocking_choice_and_preserves_waypoints(
     )
     seed = VerifiedRoute.verify(problem, tiny_graph, visits, (1,))
     assert seed.quality[0] == 600
-    builder = NativeSearch.prepare(problem, tiny_graph)
-    improved = builder.repair(seed, (2, 3), ceiling=1000, seed=1, deadline=math.inf)
+    builder = NativeRouteSolver.from_problem(problem, tiny_graph)
+    improved = builder.improve_route(seed, (2, 3), ceiling=1000, seed=1, deadline=math.inf)
     assert improved and improved.quality[0] == 1000
     assert improved.selected_contract_ids == (2, 3)
     assert PlannedWaypoint(2) in improved.simulation.visits
-    assert builder.repair(improved, (1,), ceiling=1100, seed=1, deadline=0) == improved
+    assert builder.improve_route(improved, (1,), ceiling=1100, seed=1, deadline=0) == improved
 
 
 @pytest.mark.parametrize("picked", [False, True])
@@ -318,7 +318,7 @@ def test_initial_route_honours_active_load_and_reuses_only_released_funds(
         ),
         active_shipments=(shipment,),
     )
-    route = NativeSearch.prepare(p, tiny_graph).construct()
+    route = NativeRouteSolver.from_problem(p, tiny_graph).build_initial_route()
     assert route is not None and route.simulation.report.valid
     assert route.selected_contract_ids == ((2,) if mode == CollateralMode.ROLLING else ())
     expected = [] if picked else [PlannedAction(ActionKind.PICKUP, 1)]
