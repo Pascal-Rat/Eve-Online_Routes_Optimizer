@@ -48,7 +48,7 @@ def test_batches_match_exhaustive_optima_across_route_shapes(
             travel=TravelTimeModel(10, rng.choice((0, 2, 5))),
         )
         p = RouteProblem.from_snapshot(make_snapshot(now, *items), tiny_graph, c)
-        native = NativeRouteSolver.from_problem(p, tiny_graph)
+        native = NativeRouteSolver(p, tiny_graph)
         assert native is not None
         answer = native.solve_single_lane(None, 2)
         if not p.contracts:
@@ -72,7 +72,7 @@ def test_batch_guards_preserve_general_solver_cases(
     )
 
     def unsupported(problem: RouteProblem) -> bool:
-        engine = NativeRouteSolver.from_problem(problem, tiny_graph)
+        engine = NativeRouteSolver(problem, tiny_graph)
         return engine.solve_single_lane(None, 1) is None
 
     for c in (
@@ -95,7 +95,7 @@ def test_batch_guards_preserve_general_solver_cases(
         assert unsupported(
             RouteProblem.from_snapshot(make_snapshot(now, *items), tiny_graph, constraints(now))
         )
-    engine = NativeRouteSolver.from_problem(p, tiny_graph)
+    engine = NativeRouteSolver(p, tiny_graph)
     assert engine is not None
     answer = engine.solve_single_lane(None, 0)
     assert answer is not None and not answer.complete and answer.upper_bound_units is None
@@ -115,14 +115,14 @@ def test_dense_batch_proof_avoids_full_event_model(
     )
 
     def unexpected(*args: object, **kwargs: object) -> None:
-        raise AssertionError("the compact proof should avoid the full event model")
+        raise AssertionError("the single-lane proof should avoid the full event model")
 
     monkeypatch.setattr("tests.oracle.pickup_delivery.PickupDeliveryModel", unexpected)
     result = RouteOptimizer(
         p, tiny_graph, config=SolverConfig(minimize_finish_time_after_proof=False)
     ).solve()
     assert result.certificate.status.value == "proven_optimal"
-    assert result.certificate.solver_status == "NATIVE_BATCH_OPTIMAL"
+    assert result.certificate.solver_status == "SINGLE_LANE_PACKING_OPTIMAL"
     assert result.certificate.feasibility_verified and result.certificate.scope_untruncated
 
 
@@ -133,5 +133,5 @@ def test_native_corridor_proof_uses_no_cp_sat(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(cp_model.CpSolver, "solve", Mock(side_effect=AssertionError))
     result = RouteOptimizer(problem, graph, config=SolverConfig(max_time_seconds=5)).solve()
     assert result.certificate.feasibility_verified
-    assert result.certificate.solver_status == "NATIVE_BATCH_OPTIMAL"
+    assert result.certificate.solver_status == "SINGLE_LANE_PACKING_OPTIMAL"
     assert result.total_reward_units == result.certificate.best_bound_units == 7371

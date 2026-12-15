@@ -17,11 +17,35 @@ using Clock = std::chrono::steady_clock;
 using JumpMatrix = std::vector<std::vector<int>>;
 // One-based task numbers. Positive picks up (or visits a waypoint), negative delivers.
 using VisitSequence = std::vector<int>;
-using RewardSearchResult = std::tuple<bool, Amount, std::optional<VisitSequence>, std::uint64_t>;
 using InfeasibleSelections = std::vector<std::vector<int>>;
-using ExactSearchResult = std::tuple<RewardSearchResult, InfeasibleSelections, std::string>;
-using CollateralBound = std::pair<Amount, std::vector<int>>;
-using RouteRefinement = std::pair<bool, std::optional<VisitSequence>>;
+
+struct RewardSearchResult {
+    bool complete;
+    // May be the verified floor with no new witness. A negative value means no feasible route yet.
+    Amount reward;
+    std::optional<VisitSequence> route;
+    std::uint64_t exploredStates;
+};
+
+enum class ExactStrategy : std::uint8_t { SystemVisits, ContractSelection };
+
+struct ExactSearchResult {
+    RewardSearchResult search;
+    InfeasibleSelections infeasibleSelections;
+    ExactStrategy strategy;
+    std::string fallbackReason;
+};
+
+struct CollateralBound {
+    Amount upperBound;
+    std::vector<int> proposedTasks;
+};
+
+struct RouteRefinement {
+    bool complete;
+    std::optional<VisitSequence> route;
+};
+
 using TaskRow = std::array<Amount, 8>;
 
 struct SearchTimeout {};
@@ -68,14 +92,6 @@ struct IndexedRouteProblem {
 
     std::optional<RewardSearchResult> solveSingleLane(Amount rewardFloor, double seconds) const;
     std::optional<CollateralBound> computeCollateralBound(double seconds) const;
-    // CP-SAT reports objectives as doubles. Both the scheduler and the
-    // optional module use this check before reserving time or building a model.
-    std::string tripFlowSkipReason() const {
-        if (distance.size() > 256) return "system limit";
-        if (tasks.size() > 1024) return "task limit";
-        if (totalReward() >= (Amount{1} << 53)) return "objective precision";
-        return {};
-    }
     Amount totalReward() const {
         Amount total = 0;
         for (const auto& job : tasks)

@@ -36,6 +36,15 @@ if TYPE_CHECKING:
 class RoutePlan:
     problem: RouteProblem
     result: SolveResult
+    source_trip: CourierTrip | None = None
+
+    def __post_init__(self) -> None:
+        self.problem.require_result(self.result)
+        if (
+            self.source_trip is not None
+            and self.source_trip.active_shipments != self.problem.active_shipments
+        ):
+            raise ValueError("replan must preserve accepted shipments")
 
 
 class CourierPlanner:
@@ -141,7 +150,7 @@ class CourierPlanner:
 
         self._require_trip_systems(state)
         replanning_constraints = state.replanning_constraints(snapshot, at=at)
-        return self.solve(
+        plan = self.solve(
             snapshot,
             replanning_constraints,
             active_shipments=state.active_shipments,
@@ -149,6 +158,7 @@ class CourierPlanner:
             max_candidates=max_candidates,
             solver_config=solver_config,
         )
+        return replace(plan, source_trip=state)
 
     def refresh_for_trip(
         self, snapshot: ContractSnapshot, trip: CourierTrip, *, at: datetime
@@ -188,7 +198,7 @@ class CourierPlanner:
             names = ", ".join(str(system) for system in sorted(missing))
             raise ValueError(f"the current SDE is missing required trip systems: {names}")
 
-    def arm(
+    def apply_plan(
         self,
         plan: RoutePlan,
         *,
@@ -197,6 +207,8 @@ class CourierPlanner:
     ) -> CourierTrip:
         """Recheck the proposed itinerary at departure before accepting it as live state."""
 
+        if plan.source_trip != previous:
+            raise ValueError("trip changed since planning; replan before applying this route")
         problem, result = plan.problem, plan.result
         if not result.certificate.feasibility_verified:
             raise ValueError("the plan has no independently verified feasible route")
@@ -206,11 +218,16 @@ class CourierPlanner:
         horizon = constraints.horizon_seconds
         if previous is not None:
             if at > previous.session_deadline:
-                raise ValueError("planning horizon has ended; extend it and replan before arming")
+                raise ValueError(
+                    "planning horizon has ended; extend it and replan before applying the plan"
+                )
             horizon = int((previous.session_deadline - at).total_seconds())
-        selected = set(result.selected_contract_ids)
-        if any(c.contract_id in selected and c.date_expired <= at for c in problem.contracts):
-            raise ValueError("a selected listing has expired; refresh and solve before arming")
+        selected_ids = set(result.selected_contract_ids)
+        selected = tuple(c for c in problem.contracts if c.contract_id in selected_ids)
+        if any(c.date_expired <= at for c in selected):
+            raise ValueError(
+                "a selected listing has expired; refresh and solve before applying the plan"
+            )
         constraints = replace(constraints, snapshot_time=at, horizon_seconds=horizon)
         simulation = route_replay.simulate_and_verify(
             replace(problem, constraints=constraints),
@@ -222,11 +239,10 @@ class CourierPlanner:
             raise ValueError(
                 "departure revalidation failed: " + "; ".join(simulation.report.violations)
             )
-        state = CourierTrip.from_plan(
+        state = CourierTrip.at_departure(
             constraints,
-            problem.contracts,
+            selected,
             problem.active_shipments,
-            result,
             completed_contract_ids=previous.completed_contract_ids if previous else (),
         )
         return replace(state, session_deadline=previous.session_deadline) if previous else state

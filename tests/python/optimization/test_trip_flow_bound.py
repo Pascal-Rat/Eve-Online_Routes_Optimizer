@@ -22,7 +22,7 @@ from tests.support.scenarios import reward_constraints as constraints
 )
 def test_repeated_trips_tighten_the_independent_tour_bound(seed: int, optimum: int) -> None:
     _, graph, p = prepare_generated_case(seed)
-    engine = NativeRouteSolver.from_problem(p, graph)
+    engine = NativeRouteSolver(p, graph)
     route = engine.build_initial_route()
     assert route is not None
     oracle = SystemTourModel(p)
@@ -32,15 +32,13 @@ def test_repeated_trips_tighten_the_independent_tour_bound(seed: int, optimum: i
         route, deadline=inf, limit=5, seed=47, workers=1, log=False
     )
     assert reference.status_name == "OPTIMAL" and reference.upper_bound_units is not None
-    assert answer.status_name in {"FEASIBLE", "OPTIMAL"}
+    assert answer.status in {"FEASIBLE", "OPTIMAL"}
     assert answer.upper_bound_units is not None
     assert optimum <= answer.upper_bound_units <= reference.upper_bound_units
     jobs = {j.contract_id: j.reward_units for j in p.contracts}
-    proposal = p.committed_reward_units + sum(
-        jobs[cid] for cid in engine.contract_ids_for_tasks(answer.proposed_task_indices)
-    )
+    proposal = p.committed_reward_units + sum(jobs[cid] for cid in answer.proposed_contract_ids)
     assert proposal <= answer.upper_bound_units
-    if answer.status_name == "OPTIMAL":
+    if answer.status == "OPTIMAL":
         assert proposal == answer.upper_bound_units
 
 
@@ -55,7 +53,7 @@ def test_whole_return_trips_limit_cargo(
         tiny_graph,
         replace(constraints(now, horizon=horizon), travel=TravelTimeModel(1, 0)),
     )
-    engine = NativeRouteSolver.from_problem(p, tiny_graph)
+    engine = NativeRouteSolver(p, tiny_graph)
     bound = engine.compute_trip_flow_bound(
         None, deadline=inf, limit=2, seed=1, workers=1, log=False
     )
@@ -70,10 +68,10 @@ def test_invalid_incumbent_visit_is_rejected_before_native_access(
     p = RouteProblem.from_snapshot(
         make_snapshot(now, make_contract(now, 1, 101, 103)), tiny_graph, constraints(now)
     )
-    engine = NativeRouteSolver.from_problem(p, tiny_graph)
+    engine = NativeRouteSolver(p, tiny_graph)
     for code in (0, -(2**31), 2):
         with pytest.raises(ValueError, match="invalid incumbent"):
-            compute_trip_flow_bound(engine.indexed_problem, [code], 1, 1, 1, False, [])
+            compute_trip_flow_bound(engine.native.indexed, [code], 1, 1, 1, False, [])
 
 
 def test_replay_rejects_nonexistent_shortcut(
@@ -82,7 +80,7 @@ def test_replay_rejects_nonexistent_shortcut(
     p = RouteProblem.from_snapshot(
         make_snapshot(now, make_contract(now, 1, 101, 103)), tiny_graph, constraints(now)
     )
-    seed = NativeRouteSolver.from_problem(p, tiny_graph).build_initial_route()
+    seed = NativeRouteSolver(p, tiny_graph).build_initial_route()
     assert seed and seed.selected_contract_ids == (1,)
     original = tiny_graph.shortest_path
 
@@ -105,7 +103,7 @@ def test_directed_return_cost_does_not_remove_a_feasible_haul(
         constraints(now, horizon=125),
     )
     directed = {(s, d): 5 * (d - s) if d >= s else s - d for s in (1, 2, 3) for d in (1, 2, 3)}
-    engine = NativeRouteSolver.from_problem(replace(p, jump_matrix=directed), tiny_graph)
+    engine = NativeRouteSolver(replace(p, jump_matrix=directed), tiny_graph)
     assert engine.solve_single_lane(None, 1) is None
     optimum = sum(job.reward_units for job in p.contracts)
     assert engine.maximize_reward(None, 1).upper_bound_units == optimum
@@ -130,8 +128,9 @@ def test_native_search_keeps_system_indices_beyond_the_memoization_key() -> None
         collateral_budget=1,
         rolling_collateral=False,
     )
-    (complete, reward, route, _), _, _ = problem.maximize_reward(-1, 1)
-    assert complete and reward == 100 and route == [1, -1]
+    exact = problem.maximize_reward(-1, 1)
+    result = exact.search
+    assert result.complete and result.reward == 100 and result.route == [1, -1]
 
 
 def test_rejected_group_closes_gap_left_by_pairwise_checks(
@@ -149,12 +148,12 @@ def test_rejected_group_closes_gap_left_by_pairwise_checks(
     p = RouteProblem.from_snapshot(
         make_snapshot(now, *jobs), tiny_graph, constraints(now, mode=CollateralMode.ROLLING)
     )
-    native = NativeRouteSolver.from_problem(p, tiny_graph)
+    native = NativeRouteSolver(p, tiny_graph)
     exact = native.maximize_reward(None, 1)
     assert exact.complete and exact.objective_units == 200
-    before = compute_trip_flow_bound(native.indexed_problem, None, 1, 1, 1, False, [])
-    after = compute_trip_flow_bound(native.indexed_problem, None, 1, 1, 1, False, [[0, 1, 2]])
+    before = compute_trip_flow_bound(native.native.indexed, None, 1, 1, 1, False, [])
+    after = compute_trip_flow_bound(native.native.indexed, None, 1, 1, 1, False, [[0, 1, 2]])
     assert before.pairs == 0 and before.upper_bound_units == 300
     assert after.upper_bound_units == exact.objective_units
     with pytest.raises(ValueError, match="invalid rejected job"):
-        compute_trip_flow_bound(native.indexed_problem, None, 1, 1, 1, False, [[3]])
+        compute_trip_flow_bound(native.native.indexed, None, 1, 1, 1, False, [[3]])

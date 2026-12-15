@@ -42,7 +42,7 @@ def test_expiration_after_construction_keeps_incumbent_and_skips_later_search(
         tiny_graph,
         constraints(now, horizon=50, collateral=100),
     )
-    incumbent = NativeRouteSolver.from_problem(problem, tiny_graph).build_initial_route()
+    incumbent = NativeRouteSolver(problem, tiny_graph).build_initial_route()
     assert incumbent is not None
     clock = [100.0]
     monkeypatch.setattr("time.perf_counter", lambda: clock[0])
@@ -83,12 +83,12 @@ def test_expired_tour_does_not_report_default_zero(
         tiny_graph,
         constraints(now, collateral=100),
     )
-    native = NativeRouteSolver.from_problem(problem, tiny_graph)
+    native = NativeRouteSolver(problem, tiny_graph)
     result = native.compute_trip_flow_bound(
         native.build_initial_route(), deadline=0, limit=1, seed=0, workers=1, log=False
     )
-    assert result.status_name == "UNKNOWN" and result.upper_bound_units is None
-    assert not result.proposed_task_indices and result.wall_time_seconds == 0
+    assert result.status == "UNKNOWN" and result.upper_bound_units is None
+    assert not result.proposed_contract_ids and result.wall_time_seconds == 0
 
 
 def test_trivial_reward_proof_skips_other_searches(
@@ -104,8 +104,8 @@ def test_trivial_reward_proof_skips_other_searches(
     ).solve()
     assert result.certificate.status is ProofStatus.PROVEN_OPTIMAL
     assert result.certificate.solver_status == "TRIVIAL_BOUND_MATCHED"
-    assert result.certificate.compact_search_seconds == 0
-    assert result.certificate.system_relaxation_status is None
+    assert result.certificate.native_search_seconds == 0
+    assert result.certificate.trip_flow_status is None
 
 
 def test_trace_records_each_proof_once_and_resets_between_solves(
@@ -126,7 +126,7 @@ def test_trace_records_each_proof_once_and_resets_between_solves(
         assert steps[0].ceiling == 1500
         assert steps[-1].reward == steps[-1].ceiling == result.total_reward_units == 1000
         assert sum(step.seconds for step in steps) <= result.certificate.wall_time_seconds
-        assert result.certificate.system_relaxation_status is None
+        assert result.certificate.trip_flow_status is None
 
 
 def test_unsupported_trip_flow_gives_exact_search_the_whole_budget(
@@ -135,7 +135,7 @@ def test_unsupported_trip_flow_gives_exact_search_the_whole_budget(
     from unittest.mock import Mock
 
     from eve_courier_optimizer.domain import CollateralMode
-    from eve_courier_optimizer.optimization.native_route_solver import RewardSearchResult
+    from eve_courier_optimizer.optimization.search_evidence import RewardSearchResult
 
     problem = RouteProblem.from_snapshot(
         make_snapshot(now, *(make_contract(now, i, 101, 102, reward=1 << 52) for i in (1, 2))),
@@ -143,7 +143,7 @@ def test_unsupported_trip_flow_gives_exact_search_the_whole_budget(
         constraints(now, mode=CollateralMode.ROLLING, cargo=10, horizon=30),
     )
     monkeypatch.setattr("time.perf_counter", lambda: 100.0)
-    interrupted = Mock(return_value=RewardSearchResult(None, None, (), (), False, 0, 0.0))
+    interrupted = Mock(return_value=RewardSearchResult(problem, None, None, False, 0, 0.0))
     monkeypatch.setattr(NativeRouteSolver, "maximize_reward", interrupted)
     monkeypatch.setattr(
         NativeRouteSolver, "compute_trip_flow_bound", Mock(side_effect=AssertionError)
@@ -152,5 +152,5 @@ def test_unsupported_trip_flow_gives_exact_search_the_whole_budget(
     result = optimizer.solve()
     assert interrupted.call_args.args[1] == 2
     assert result.certificate.solver_status == "NATIVE_LIMIT"
-    assert result.certificate.system_relaxation_status is None
+    assert result.certificate.trip_flow_status is None
     assert "objective precision" in optimizer.steps[0].detail

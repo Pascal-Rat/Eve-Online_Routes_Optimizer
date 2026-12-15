@@ -217,7 +217,7 @@ class SystemTourModel:
         nodes.append(1)
         arcs = set(zip(nodes, nodes[1:], strict=False)) | {(1, 0)}
         if not arcs <= self.arc_is_used.keys():
-            raise RuntimeError("verified incumbent cannot be projected into the system master")
+            raise RuntimeError("verified incumbent cannot be projected into the system tour model")
         self.model.clear_hints()  # type: ignore[no-untyped-call]
         for contract_id, variable in self.contract_is_selected.items():
             self.model.add_hint(variable, int(contract_id in contract_ids))
@@ -238,7 +238,7 @@ class SystemTourModel:
         self.model.add(self.total_reward_units >= reward)
 
     def solve(self, *, max_time_seconds: float, random_seed: int = 0) -> SystemRewardBound:
-        """Solve a reusable system master and expose both its ceiling and chosen contracts."""
+        """Solve a reusable system tour model and expose both its ceiling and chosen contracts."""
 
         if max_time_seconds <= 0:
             raise ValueError("system-relaxation time limit must be positive")
@@ -249,7 +249,7 @@ class SystemTourModel:
         solver.parameters.max_time_in_seconds = max_time_seconds
         # Single-worker search avoids portfolio overhead on this smaller bound model.
         solver.parameters.num_search_workers = 1
-        # The master is mostly Boolean selection and circuit decisions. Include their
+        # The tour model is mostly Boolean selection and circuit decisions. Include their
         # Boolean constraints in the LP, so it can tighten the reward ceiling before
         # branching on complete tours. Keep the event oracle's settings independent.
         solver.parameters.linearization_level = 2

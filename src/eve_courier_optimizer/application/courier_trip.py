@@ -13,7 +13,6 @@ from eve_courier_optimizer.domain import (
     RoutableContract,
     SecurityPolicy,
     ShipmentLoad,
-    SolveResult,
     TravelTimeModel,
     required_systems,
 )
@@ -38,6 +37,7 @@ class CourierTrip:
     max_simultaneous_contracts: int | None = None
     active_shipments: tuple[ActiveShipment, ...] = ()
     completed_contract_ids: tuple[int, ...] = ()
+    pending_pickup_ids: frozenset[int] = frozenset()
 
     def __post_init__(self) -> None:
         if self.current_time.tzinfo is None or self.session_deadline.tzinfo is None:
@@ -56,12 +56,21 @@ class CourierTrip:
             raise ValueError("completed contract IDs must be positive")
         if len(self.completed_contract_ids) != len(set(self.completed_contract_ids)):
             raise ValueError("completed contract IDs must be unique")
+        if any(contract_id <= 0 for contract_id in self.pending_pickup_ids):
+            raise ValueError("pending pickup IDs must be positive")
+        if self.pending_pickup_ids and self.collateral_mode is CollateralMode.LOCKED:
+            raise ValueError("locked trips cannot have optional pickups")
         load = ShipmentLoad.from_shipments(self.active_shipments)
         load.check_limits(
             cargo_capacity_units=self.cargo_capacity_units,
             collateral_budget_units=self.collateral_budget_units,
             max_simultaneous_contracts=self.max_simultaneous_contracts,
         )
+        pending = self.pending_pickup_ids
+        if not pending.isdisjoint(load.contract_ids) or not pending.isdisjoint(
+            self.completed_contract_ids
+        ):
+            raise ValueError("pending pickups cannot be active or completed")
         if load.contract_ids.intersection(self.completed_contract_ids):
             raise ValueError("a contract cannot be both active and completed")
 
@@ -75,12 +84,11 @@ class CourierTrip:
         )
 
     @classmethod
-    def from_plan(
+    def at_departure(
         cls,
         constraints: PlanningConstraints,
-        contracts: tuple[RoutableContract, ...],
+        selected: tuple[RoutableContract, ...],
         active_shipments: tuple[ActiveShipment, ...],
-        result: SolveResult,
         *,
         completed_contract_ids: tuple[int, ...] = (),
     ) -> CourierTrip:
@@ -93,10 +101,9 @@ class CourierTrip:
 
         active_by_id = {shipment.contract.contract_id: shipment for shipment in active_shipments}
         if constraints.collateral_mode is CollateralMode.LOCKED:
-            optional = {item.contract_id: item for item in contracts}
-            for contract_id in result.selected_contract_ids:
-                active_by_id[contract_id] = ActiveShipment.accepted(
-                    optional[contract_id], constraints.snapshot_time, picked=False
+            for contract in selected:
+                active_by_id[contract.contract_id] = ActiveShipment.accepted(
+                    contract, constraints.snapshot_time, picked=False
                 )
         return cls(
             current_time=constraints.snapshot_time,
@@ -115,6 +122,11 @@ class CourierTrip:
             max_simultaneous_contracts=constraints.max_simultaneous_contracts,
             active_shipments=tuple(active_by_id[key] for key in sorted(active_by_id)),
             completed_contract_ids=completed_contract_ids,
+            pending_pickup_ids=(
+                frozenset(c.contract_id for c in selected)
+                if constraints.collateral_mode is CollateralMode.ROLLING
+                else frozenset()
+            ),
         )
 
     def replanning_constraints(
@@ -162,6 +174,8 @@ class CourierTrip:
         graph: UniverseGraph,
         contract_id: int,
         at: datetime,
+        *,
+        reviewing_plan: bool = False,
     ) -> CourierTrip:
         """Record a successful in-game pickup/accept-and-pickup event."""
 
@@ -174,6 +188,10 @@ class CourierTrip:
         }
         existing = active_by_id.get(contract_id)
         if existing is None:
+            if self.collateral_mode is CollateralMode.LOCKED:
+                raise ValueError("locked-mode pickup must already exist as an accepted commitment")
+            if reviewing_plan or contract_id not in self.pending_pickup_ids:
+                raise ValueError("apply a route containing this job before recording pickup")
             shipment = self._accept_rolling(snapshot, graph, contract_id, at)
         else:
             if existing.picked:
@@ -189,6 +207,7 @@ class CourierTrip:
             self,
             current_time=at,
             current_system_id=origin,
+            pending_pickup_ids=self.pending_pickup_ids - {contract_id},
             remaining_required_system_ids=self.remaining_required_system_ids - {origin},
             active_shipments=tuple(active_by_id[key] for key in sorted(active_by_id)),
         )
@@ -200,8 +219,6 @@ class CourierTrip:
         contract_id: int,
         at: datetime,
     ) -> ActiveShipment:
-        if self.collateral_mode is CollateralMode.LOCKED:
-            raise ValueError("locked-mode pickup must already exist as an accepted commitment")
         if snapshot is None:
             raise ValueError("a snapshot is required to accept a new rolling contract")
         public = next(
@@ -282,5 +299,6 @@ class CourierTrip:
         return replace(
             self,
             current_time=at,
+            pending_pickup_ids=frozenset(),
             session_deadline=max(at, self.session_deadline) + timedelta(seconds=additional_seconds),
         )

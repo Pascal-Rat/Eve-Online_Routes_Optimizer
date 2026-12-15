@@ -119,23 +119,25 @@ class ContractSelectionSearch {
         std::iota(selectedTasks.begin(), selectedTasks.begin() + problem.mandatoryCount, 0);
     }
 
-    std::pair<RewardSearchResult, InfeasibleSelections> maximizeReward() {
+    ExactSearchResult maximizeReward(Skip fallback) {
         try {
             checkDeadline();
             if (bestReward < 0) {
                 if (!canFitSelection(problem.mandatoryCount, problem.mandatoryCount))
                     return {RewardSearchResult{true, -1, std::nullopt, stopOrder.states},
-                            InfeasibleSelections{}};
+                            InfeasibleSelections{}, ExactStrategy::ContractSelection,
+                            fallback.reason};
                 bestReward = problem.committedReward;
                 route = stopOrder.route;
             }
             exploreSelections();
             checkDeadline();
             return {RewardSearchResult{true, bestReward, std::move(route), stopOrder.states},
-                    InfeasibleSelections{}};
+                    InfeasibleSelections{}, ExactStrategy::ContractSelection, fallback.reason};
         } catch (const SearchTimeout&) {
             return {RewardSearchResult{false, bestReward, std::move(route), stopOrder.states},
-                    std::move(infeasibleSelections)};
+                    std::move(infeasibleSelections), ExactStrategy::ContractSelection,
+                    fallback.reason};
         }
     }
 };
@@ -148,10 +150,8 @@ ExactSearchResult IndexedRouteProblem::maximizeReward(Amount rewardFloor, double
     auto deadline = searchDeadline(seconds);
     auto attempt = searchSystemItineraries(*this, rewardFloor, deadline, workers);
     if (auto* result = std::get_if<RewardSearchResult>(&attempt))
-        return {std::move(*result), InfeasibleSelections{}, "system visits"};
-    auto [result, exclusions] =
-        ContractSelectionSearch(*this, rewardFloor, deadline).maximizeReward();
-    return {std::move(result), std::move(exclusions),
-            "contract selection (" + std::get<std::string>(attempt) + ")"};
+        return {std::move(*result), InfeasibleSelections{}, ExactStrategy::SystemVisits, {}};
+    return ContractSelectionSearch(*this, rewardFloor, deadline)
+        .maximizeReward(std::get<Skip>(attempt));
 }
 } // namespace courier

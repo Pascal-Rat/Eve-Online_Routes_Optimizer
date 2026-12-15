@@ -32,6 +32,20 @@ class TravelLegKind(StrEnum):
     FINISH = "finish"
 
 
+class SolverStatus(StrEnum):
+    TIME_LIMIT = "TIME_LIMIT"
+    NATIVE_LIMIT = "NATIVE_LIMIT"
+    TRIVIAL_BOUND_MATCHED = "TRIVIAL_BOUND_MATCHED"
+    NATIVE_COLLATERAL_OPTIMAL = "NATIVE_COLLATERAL_OPTIMAL"
+    SINGLE_LANE_PACKING_OPTIMAL = "SINGLE_LANE_PACKING_OPTIMAL"
+    SINGLE_LANE_PACKING_INFEASIBLE = "SINGLE_LANE_PACKING_INFEASIBLE"
+    NATIVE_OPTIMAL = "NATIVE_OPTIMAL"
+    NATIVE_INFEASIBLE = "NATIVE_INFEASIBLE"
+    TRIP_FLOW_BOUND = "TRIP_FLOW_BOUND"
+    TRIP_FLOW_BOUND_MATCHED = "TRIP_FLOW_BOUND_MATCHED"
+    TRIP_FLOW_INFEASIBLE = "TRIP_FLOW_INFEASIBLE"
+
+
 class ProofStatus(StrEnum):
     PROVEN_OPTIMAL = "proven_optimal"
     PROVEN_INFEASIBLE = "proven_infeasible"
@@ -81,7 +95,7 @@ def planned_visits(legs: tuple[TravelLeg, ...]) -> tuple[PlannedVisit, ...]:
 @dataclass(frozen=True, slots=True)
 class OptimalityCertificate:
     status: ProofStatus
-    solver_status: str
+    solver_status: SolverStatus
     objective_units: int | None
     best_bound_units: int | None
     absolute_gap_units: int | None
@@ -96,13 +110,13 @@ class OptimalityCertificate:
     feasibility_verified: bool
     independent_reference_verified: bool
     claim: str
-    system_relaxation_status: str | None = None
-    system_relaxation_bound_units: int | None = None
-    system_relaxation_wall_time_seconds: float = 0.0
-    system_relaxation_systems: int = 0
+    trip_flow_status: str | None = None
+    trip_flow_bound_units: int | None = None
+    trip_flow_seconds: float = 0.0
+    trip_flow_systems: int = 0
     incompatibility_pairs: int = 0
     incompatibility_cliques: int = 0
-    compact_search_seconds: float = 0.0
+    native_search_seconds: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)

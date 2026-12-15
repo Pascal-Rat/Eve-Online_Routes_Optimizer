@@ -217,7 +217,7 @@ def _run_plan(arguments: argparse.Namespace, graph: UniverseGraph) -> int:
             if arguments.planning_time == "now"
             else plan.problem.constraints.snapshot_time
         )
-        write_trip(arguments.state_output, planner.arm(plan, at=departure, previous=state))
+        write_trip(arguments.state_output, planner.apply_plan(plan, at=departure, previous=state))
     print(f"plan: {cert.status.value} -> {arguments.output}")
     if cert.objective_units is not None and cert.best_bound_units is not None:
         print(

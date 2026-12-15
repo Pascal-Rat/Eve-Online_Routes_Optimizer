@@ -1,4 +1,4 @@
-#include "indexed_route_problem.hpp"
+#include "search_policy.hpp"
 
 namespace courier {
 namespace {
@@ -124,16 +124,9 @@ class SingleLaneSearch {
 
 std::optional<RewardSearchResult> IndexedRouteProblem::solveSingleLane(Amount rewardFloor,
                                                                        double seconds) const {
-    if (rollingCollateral || mandatoryCount || !symmetric || tasks.empty() || tasks.size() > 1024 ||
-        Amount(jumpsToFinish(0)) * secondsPerJump > horizonSeconds)
-        return std::nullopt;
-    int from = tasks.front().pickup, to = tasks.front().delivery;
-    if (distance[from][to] == 0) return std::nullopt;
-    for (const auto& job : tasks) {
-        if (job.pickup != from || job.delivery != to || job.deliveryLimit < horizonSeconds ||
-            job.latestPickup < horizonSeconds)
-            return std::nullopt;
-    }
-    return SingleLaneSearch(*this, rewardFloor, seconds, from, to).maximizeReward();
+    auto lane = singleLane(*this);
+    if (!lane) return std::nullopt;
+    return SingleLaneSearch(*this, rewardFloor, seconds, lane->pickup, lane->delivery)
+        .maximizeReward();
 }
 } // namespace courier

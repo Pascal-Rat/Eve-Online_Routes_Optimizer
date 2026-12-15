@@ -126,14 +126,14 @@ def test_crossing_bounds_preserve_every_enumerated_feasible_selection(
                     replay = simulate_and_verify(problem, tiny_graph, visits, selected)
                     if not replay.report.valid:
                         continue
-                    master = SystemTourModel(problem)
-                    master.install_incumbent(
+                    tour = SystemTourModel(problem)
+                    tour.install_incumbent(
                         VerifiedRoute.verify(problem, tiny_graph, visits, selected)
                     )
                     solver = cp_model.CpSolver()
                     solver.parameters.fix_variables_to_their_hinted_value = True
                     solver.parameters.num_search_workers = 1
-                    assert solver.solve(master.model) == cp_model.OPTIMAL
+                    assert solver.solve(tour.model) == cp_model.OPTIMAL
                     break
 
 
@@ -154,7 +154,7 @@ def test_crossing_bounds_skip_asymmetric_metrics_and_unsafe_coefficients(
 
 
 @pytest.mark.parametrize("seed", [811, 813, 827, 829])
-def test_master_bound_dominates_independent_optimum_after_graph_relabeling(
+def test_tour_bound_dominates_independent_optimum_after_graph_relabeling(
     now: datetime, seed: int
 ) -> None:
     rng = random.Random(seed)
@@ -204,9 +204,9 @@ def test_master_bound_dominates_independent_optimum_after_graph_relabeling(
             ),
         )
         reference = solve_exhaustively(problem)
-        master = SystemTourModel(problem).solve(max_time_seconds=5)
+        tour = SystemTourModel(problem).solve(max_time_seconds=5)
         assert reference.complete and reference.objective_units is not None
-        assert master.status_name == "OPTIMAL" and master.upper_bound_units is not None
-        assert master.upper_bound_units >= reference.objective_units
-        results.append((reference.objective_units, master.upper_bound_units))
+        assert tour.status_name == "OPTIMAL" and tour.upper_bound_units is not None
+        assert tour.upper_bound_units >= reference.objective_units
+        results.append((reference.objective_units, tour.upper_bound_units))
     assert results[0] == results[1]

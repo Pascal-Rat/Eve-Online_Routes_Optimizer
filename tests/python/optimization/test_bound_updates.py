@@ -57,7 +57,7 @@ def interrupt_before_solution(monkeypatch: pytest.MonkeyPatch, *, presolve: bool
 
 
 @pytest.mark.parametrize("presolve", [False, True])
-def test_unknown_master_keeps_only_explicit_bounds(
+def test_unknown_tour_keeps_only_explicit_bounds(
     bound_problem: RouteProblem, monkeypatch: pytest.MonkeyPatch, presolve: bool
 ) -> None:
     interrupt_before_solution(monkeypatch, presolve=presolve)
@@ -84,10 +84,13 @@ def test_interrupted_tour_keeps_only_explicit_bounds(
         constraints(now, collateral=100),
     )
     monkeypatch.setattr(RouteOptimizer, "_run_reward_search", Mock())
-    result = Mock(
-        status_name="UNKNOWN",
+    from eve_courier_optimizer.optimization.search_evidence import TripFlowResult, TripFlowStatus
+
+    result = TripFlowResult(
+        problem=p,
+        status=TripFlowStatus.UNKNOWN,
         upper_bound_units=ceiling,
-        proposed_task_indices=[],
+        proposed_contract_ids=(),
         pairs=0,
         cliques=0,
         branches=0,
@@ -99,7 +102,7 @@ def test_interrupted_tour_keeps_only_explicit_bounds(
     plan = RouteOptimizer(p, tiny_graph, config=SolverConfig(max_time_seconds=0.2)).solve()
     assert plan.certificate.feasibility_verified
     assert plan.total_reward_units == 100 and plan.certificate.best_bound_units == expected
-    assert plan.certificate.system_relaxation_status == "UNKNOWN"
+    assert plan.certificate.trip_flow_status == "UNKNOWN"
     if ceiling is None:
         assert plan.certificate.solver_name == "Native courier search"
     assert plan.certificate.status is (

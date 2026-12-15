@@ -56,7 +56,7 @@ def test_loop_matches_independent_reference_and_verifies_witnesses(
         p = RouteProblem.from_snapshot(make_snapshot(now, *items), tiny_graph, c)
         if not p.contracts:
             continue
-        engine = NativeRouteSolver.from_problem(p, tiny_graph)
+        engine = NativeRouteSolver(p, tiny_graph)
         assert engine is not None
         answer = engine.maximize_reward(None, 3)
         assert answer is not None and answer.complete
@@ -98,15 +98,15 @@ def test_rolling_seeds_respect_expiry_and_event_optimum(
         )
         p = RouteProblem.from_snapshot(make_snapshot(now, *items), tiny_graph, c)
         route = PickupDeliveryModel(p)
-        seed = NativeRouteSolver.from_problem(p, tiny_graph).build_initial_route()
+        seed = NativeRouteSolver(p, tiny_graph).build_initial_route()
         assert seed and seed.simulation.report.valid
         cp = cp_model.CpSolver()
         cp.parameters.num_search_workers = 1
         cp.parameters.max_time_in_seconds = 3
         assert cp.solve(route.model) == cp_model.OPTIMAL
-        assert seed.quality[0] <= cp.value(route.total_reward_units)
+        assert seed.reward_units <= cp.value(route.total_reward_units)
 
-        engine = NativeRouteSolver.from_problem(p, tiny_graph)
+        engine = NativeRouteSolver(p, tiny_graph)
         assert engine is not None
         answer = engine.maximize_reward(seed, 1)
         assert answer.complete and answer.upper_bound_units == cp.value(route.total_reward_units)
@@ -122,7 +122,7 @@ def test_timeout_keeps_long_manifest_unproven_until_search_completes(
         tiny_graph,
         replace(constraints(now, horizon=300), return_to_start=True),
     )
-    engine = NativeRouteSolver.from_problem(p, tiny_graph)
+    engine = NativeRouteSolver(p, tiny_graph)
     interrupted = engine.maximize_reward(None, 0)
     assert not interrupted.complete and interrupted.upper_bound_units is None
     assert interrupted.objective_units is None
@@ -149,10 +149,12 @@ def test_stop_order_grows_past_cache_key_and_word_boundaries(count: int) -> None
         collateral_budget=count,
         rolling_collateral=True,
     )
-    (complete, reward, route, _), _, _ = problem.maximize_reward(-1, 2)
-    assert complete and reward == count and route is not None
-    assert route == [code for i in range(1, count + 1) for code in (i, -i)]
-    assert problem.minimize_manifest_jumps([], 2 * count, 1) == (True, None)
+    exact = problem.maximize_reward(-1, 2)
+    result = exact.search
+    assert result.complete and result.reward == count and result.route is not None
+    assert result.route == [code for i in range(1, count + 1) for code in (i, -i)]
+    refined = problem.minimize_manifest_jumps([], 2 * count, 1)
+    assert refined.complete and refined.route is None
 
 
 def test_invalid_indexed_route_problem_is_rejected(
@@ -170,7 +172,7 @@ def test_invalid_indexed_route_problem_is_rejected(
         replace(p, jump_matrix={}),
     ):
         with pytest.raises(ValueError):
-            NativeRouteSolver.from_problem(problem, tiny_graph)
+            NativeRouteSolver(problem, tiny_graph)
 
 
 def test_two_hour_empire_full_pool_proof() -> None:
@@ -265,14 +267,14 @@ def test_exact_search_matches_cp_sat_with_commitments_and_waypoints(
         expected = (
             solver.value(reference.total_reward_units) if status == cp_model.OPTIMAL else None
         )
-        engine = NativeRouteSolver.from_problem(p, tiny_graph)
+        engine = NativeRouteSolver(p, tiny_graph)
         assert engine is not None
         seed = engine.build_initial_route(deadline=float("inf"))
         bound = engine.compute_trip_flow_bound(
             seed, deadline=float("inf"), limit=2, seed=case, workers=1, log=False
         )
         if expected is not None:
-            assert bound.status_name == "OPTIMAL"
+            assert bound.status == "OPTIMAL"
             assert bound.upper_bound_units is not None and bound.upper_bound_units >= expected
         for incumbent in (None, seed):
             result = engine.maximize_reward(incumbent, 2)
@@ -283,7 +285,7 @@ def test_exact_search_matches_cp_sat_with_commitments_and_waypoints(
                 )
                 assert sim.report.valid and sim.total_reward_units == expected, case
             else:
-                assert expected == (incumbent.quality[0] if incumbent else None)
+                assert expected == (incumbent.reward_units if incumbent else None)
 
         if seed:
             # Compare duration only for the same fixed set of jobs.
@@ -346,7 +348,7 @@ def test_expiring_pickup_can_precede_a_delivery_at_the_same_station(
         replace(constraints(now, mode=CollateralMode.ROLLING), travel=TravelTimeModel(10, 2)),
         active_shipments=(ActiveShipment(cargo, now + timedelta(seconds=20), picked=True),),
     )
-    engine = NativeRouteSolver.from_problem(problem, tiny_graph)
+    engine = NativeRouteSolver(problem, tiny_graph)
     assert engine is not None
     answer = engine.maximize_reward(None, 1)
     assert answer.complete and answer.upper_bound_units == 150
@@ -370,13 +372,13 @@ def test_shortening_keeps_the_manifest_and_respects_the_budget(
     )
     incumbent = VerifiedRoute.verify(problem, tiny_graph, separate_trips, (1, 2))
     assert incumbent.simulation.finish_seconds == 84
-    engine = NativeRouteSolver.from_problem(problem, tiny_graph)
+    engine = NativeRouteSolver(problem, tiny_graph)
     assert engine is not None
     assert engine.minimize_manifest_jumps(incumbent, 0) == (incumbent, False)
     shorter, complete = engine.minimize_manifest_jumps(incumbent, 1)
     assert complete and shorter.simulation.finish_seconds == 44
     assert shorter.selected_contract_ids == incumbent.selected_contract_ids
-    assert shorter.quality[0] == incumbent.quality[0]
+    assert shorter.reward_units == incumbent.reward_units
 
 
 def test_wallet_bound_matches_all_subsets_and_reserves_active_collateral(
@@ -408,14 +410,14 @@ def test_wallet_bound_matches_all_subsets_and_reserves_active_collateral(
             constraints(now, collateral=94),
             active_shipments=(active,),
         )
-        engine = NativeRouteSolver.from_problem(problem, tiny_graph)
+        engine = NativeRouteSolver(problem, tiny_graph)
         assert engine is not None
         bound = engine.compute_collateral_bound(1)
         if sum(item.collateral_units for item in items) <= 81:
             assert bound is None
             continue
         assert bound is not None
-        ceiling, ids = bound
+        ceiling, ids = bound.upper_bound_units, bound.proposed_contract_ids
         chosen = [item for item in items if item.contract_id in ids]
         assert sum(item.collateral_units for item in chosen) <= 81
         assert ceiling == 41 + sum(item.reward_units for item in chosen)
@@ -444,7 +446,7 @@ def test_wallet_relaxation_declines_rolling_timeouts_and_oversized_tables(
             tiny_graph,
             constraints(now, collateral=100 * scale, mode=mode),
         )
-        engine = NativeRouteSolver.from_problem(problem, tiny_graph)
+        engine = NativeRouteSolver(problem, tiny_graph)
         assert engine is not None
         assert engine.compute_collateral_bound(seconds) is None
 
@@ -461,7 +463,7 @@ def test_infeasible_wallet_proposal_does_not_prove_a_route(
     p = RouteProblem.from_snapshot(
         snapshot, tiny_graph, constraints(now, horizon=45, collateral=100)
     )
-    engine = NativeRouteSolver.from_problem(p, tiny_graph)
+    engine = NativeRouteSolver(p, tiny_graph)
     assert engine is not None
     bound = engine.compute_collateral_bound(1)
     assert bound is not None and bound.upper_bound_units == 1300
@@ -473,12 +475,12 @@ def test_infeasible_wallet_proposal_does_not_prove_a_route(
 def test_unproven_native_route_keeps_the_bound_without_running_the_event_model(
     now: datetime, tiny_graph: UniverseGraph, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from eve_courier_optimizer.optimization.native_route_solver import RewardSearchResult
+    from eve_courier_optimizer.optimization.search_evidence import RewardSearchResult
 
     def interrupted(
         engine: NativeRouteSolver, incumbent: VerifiedRoute | None, seconds: float, workers: int
     ) -> RewardSearchResult:
-        return RewardSearchResult(None, None, (), (), False, 0, 0.001)
+        return RewardSearchResult(engine.problem, None, None, False, 0, 0.001)
 
     def unexpected(*args: object, **kwargs: object) -> None:
         raise AssertionError("a supported route should not build the full event model")
@@ -518,7 +520,7 @@ def test_selection_and_stop_order_charge_the_same_service_time(
             ActiveShipment(accepted, deadline, picked=False),
         ),
     )
-    solver = NativeRouteSolver.from_problem(problem, tiny_graph)
+    solver = NativeRouteSolver(problem, tiny_graph)
     result = solver.maximize_reward(None, 1)
     assert result.complete and result.objective_units == expected_reward
     route = VerifiedRoute.verify(problem, tiny_graph, result.visits, result.selected_contract_ids)

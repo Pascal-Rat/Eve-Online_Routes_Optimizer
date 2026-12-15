@@ -5,27 +5,23 @@ from __future__ import annotations
 import os
 import sys
 from collections.abc import Callable
-from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, overload
 from uuid import uuid4
 
-from eve_courier_optimizer import __version__
 from eve_courier_optimizer.application.courier_trip import CourierTrip
 from eve_courier_optimizer.application.file_lock import WorkspaceConflict
 from eve_courier_optimizer.application.plan_contract import PlanPayload
 from eve_courier_optimizer.application.plan_file import solve_result_to_dict
 from eve_courier_optimizer.application.planner import CourierPlanner, RoutePlan
-from eve_courier_optimizer.application.trip_file import trip_to_dict
 from eve_courier_optimizer.domain import (
     CollateralMode,
     ContractSnapshot,
     parse_esi_datetime,
 )
 from eve_courier_optimizer.eve.esi import EsiClient, utc_now
-from eve_courier_optimizer.eve.snapshot_file import snapshot_to_dict
 from eve_courier_optimizer.eve.zkill import ZkillClient
 from eve_courier_optimizer.routing.candidates import CandidatePool
 from eve_courier_optimizer.routing.universe import UniverseGraph
@@ -37,7 +33,6 @@ from eve_courier_optimizer.web.contracts import (
     RankResponse,
     ScanResponse,
     StatusResponse,
-    Suggestion,
     Suggestions,
     TransitionIdentity,
 )
@@ -48,6 +43,7 @@ from eve_courier_optimizer.web.operations import (
     compute_operation,
 )
 from eve_courier_optimizer.web.workspace_store import WorkspaceStore
+from eve_courier_optimizer.web.workspace_view import WorkspaceView
 
 
 def default_workspace_path() -> Path:
@@ -90,7 +86,7 @@ class PlanningWorkspace:
         self.store = WorkspaceStore(self.workspace)
         self._state = self.store.load()
         self._proposal: _Proposal | None = None
-        self._plan_payload = self._decorate(self._state.plan, self._state.observation, self.trip)
+        self._view = WorkspaceView(self.graph, self._state.observation, self.trip, self._state.plan)
 
     @property
     def zkill(self) -> ZkillClient | None:
@@ -107,13 +103,7 @@ class PlanningWorkspace:
 
     @property
     def snapshot(self) -> ContractSnapshot | None:
-        observation = self.observation
-        return (
-            observation
-            if observation is not None
-            and observation.sde_build_number == self.graph.metadata.build_number
-            else None
-        )
+        return self._view.snapshot
 
     @property
     def trip(self) -> CourierTrip | None:
@@ -129,31 +119,7 @@ class PlanningWorkspace:
 
     @property
     def plan_payload(self) -> PlanPayload | None:
-        return deepcopy(self._plan_payload)
-
-    @property
-    def _displayed_plan(self) -> PlanPayload | None:
-        return self._proposal.payload if self._proposal else self._state.plan
-
-    def _decorate(
-        self,
-        raw: PlanPayload | None,
-        observation: ContractSnapshot | None,
-        trip: CourierTrip | None,
-    ) -> PlanPayload | None:
-        if (
-            raw is None
-            or observation is None
-            or observation.sde_build_number != self.graph.metadata.build_number
-        ):
-            return None
-        scope = raw["scope"]
-        if (
-            scope.get("snapshot_fetched_at") != observation.fetched_at.isoformat()
-            or scope.get("sde_build_number") != self.graph.metadata.build_number
-        ):
-            return None
-        return responses.decorate_plan(deepcopy(raw), self.graph, observation, trip)
+        return self._view.plan_payload
 
     def _commit(
         self,
@@ -161,27 +127,30 @@ class PlanningWorkspace:
         observation: ContractSnapshot | None,
         trip: CourierTrip | None,
         raw_plan: PlanPayload | None,
-        proposal: RoutePlan | None = None,
     ) -> None:
-        # Finish all fallible serialization/formatting before the single durable commit.
-        display = self._decorate(raw_plan, observation, trip)
-        proposed = None
-        if proposal is not None:
-            assert observation is not None and raw_plan is not None
-            proposed = _Proposal(uuid4().hex, proposal, observation, raw_plan)
-            if trip is not None:
-                # A pending replan belongs to this server session. Advance the revision
-                # for other clients, but keep the applied route and its listings together.
-                observation, raw_plan = self._state.observation, self._state.plan
-        state = self.store.commit(
-            expected_revision=self.revision,
-            observation=observation,
-            trip=trip,
-            plan=raw_plan,
+        # Prepare the display before the single durable write. On failure keep the old view.
+        view = WorkspaceView(self.graph, observation, trip, raw_plan)
+        self._state = self.store.commit(
+            expected_revision=self.revision, observation=observation, trip=trip, plan=raw_plan
         )
-        self._state = state
-        self._plan_payload = display
-        self._proposal = proposed
+        self._proposal = None
+        self._view = view
+
+    def _publish_proposal(self, plan: RoutePlan, snapshot: ContractSnapshot) -> PlanResponse:
+        payload = solve_result_to_dict(plan.result, plan.problem)
+        proposal = _Proposal(uuid4().hex, plan, snapshot, payload)
+        view = WorkspaceView(self.graph, snapshot, self.trip, payload)
+        # A replan is session-only. Bump the revision but keep the applied trip
+        # and its original listings together until the pilot accepts the proposal.
+        self._state = self.store.commit(
+            expected_revision=self.revision,
+            observation=self._state.observation if self.trip else snapshot,
+            trip=self.trip,
+            plan=self._state.plan if self.trip else payload,
+        )
+        self._proposal = proposal
+        self._view = view
+        return view.proposal(self._transition_identity(), self.clock())
 
     def _transition_identity(self) -> TransitionIdentity:
         return {"revision": self.revision, "proposal_id": self.proposal_id}
@@ -211,20 +180,7 @@ class PlanningWorkspace:
                 "snapshot": responses.snapshot_summary(self.snapshot, self.graph),
                 **self._transition_identity(),
             }
-        self._commit(
-            observation=result.snapshot,
-            trip=self.trip,
-            raw_plan=solve_result_to_dict(result.plan.result, result.plan.problem),
-            proposal=result.plan,
-        )
-        displayed = self.plan_payload
-        assert displayed is not None
-        return {
-            "snapshot": responses.snapshot_summary(self.snapshot, self.graph),
-            "plan": displayed,
-            "execution": responses.trip_response(self.trip, self.graph, self.clock()),
-            **self._transition_identity(),
-        }
+        return self._publish_proposal(result.plan, result.snapshot)
 
     @overload
     def _operate(
@@ -260,69 +216,26 @@ class PlanningWorkspace:
         return self.publish(result, expected_revision=revision)
 
     def artifact(self, filename: str) -> object | None:
-        return {
-            "snapshot.json": snapshot_to_dict(self.observation)
-            if self.observation is not None
-            else None,
-            "plan.json": deepcopy(self._displayed_plan),
-            "execution.json": trip_to_dict(self.trip) if self.trip is not None else None,
-        }.get(filename)
+        return self._view.artifact(filename)
 
     def status(self) -> StatusResponse:
         latest = self.store.load()
         if latest.revision != self.revision:
-            display = self._decorate(latest.plan, latest.observation, latest.trip)
+            self._view = WorkspaceView(self.graph, latest.observation, latest.trip, latest.plan)
             self._state = latest
             self._proposal = None
-            self._plan_payload = display
-        return {
-            "app_version": __version__,
-            **self._transition_identity(),
-            "warnings": list(self._state.warnings),
-            "snapshot_requires_refresh": self.observation is not None and self.snapshot is None,
-            "sde": {
-                "build_number": self.graph.metadata.build_number,
-                "release_date": self.graph.metadata.release_date,
-                "systems": len(self.graph.systems),
-                "regions": len(self.graph.regions),
-                "empire_regions": len(self.graph.empire_region_ids()),
-                "npc_stations": len(self.graph.station_systems),
-            },
-            "snapshot": responses.snapshot_summary(self.snapshot, self.graph),
-            "plan": self.plan_payload,
-            "execution": responses.trip_response(self.trip, self.graph, self.clock()),
-            "plan_armable": self.plan is not None
-            and self.plan.result.certificate.feasibility_verified,
-            "artifacts": {
-                "snapshot": self.observation is not None,
-                "plan": self._displayed_plan is not None,
-                "execution": self.trip is not None,
-            },
-        }
+        return self._view.status(
+            self._transition_identity(),
+            self.clock(),
+            warnings=self._state.warnings,
+            can_apply=self.plan is not None and self.plan.result.certificate.feasibility_verified,
+        )
 
     def region_matches(self, query: str) -> Suggestions:
-        needle = query.casefold().strip()
-        matches: list[Suggestion] = [
-            Suggestion(id=region.region_id, name=region.name)
-            for region in sorted(self.graph.regions.values(), key=lambda item: item.name)
-            if not needle or needle in region.name.casefold()
-        ][:50]
-        return {"items": matches}
+        return self._view.region_matches(query)
 
     def system_matches(self, query: str) -> Suggestions:
-        needle = query.casefold().strip()
-        if len(needle) < 2:
-            return {"items": []}
-        matches: list[Suggestion] = [
-            Suggestion(
-                id=system.system_id,
-                name=system.name,
-                security_status=system.security_status,
-            )
-            for system in sorted(self.graph.systems.values(), key=lambda item: item.name)
-            if needle in system.name.casefold()
-        ][:30]
-        return {"items": matches}
+        return self._view.system_matches(query)
 
     def scan(self, body: dict[str, object]) -> ScanResponse:
         return self._operate(Operation.SCAN, body)
@@ -335,50 +248,28 @@ class PlanningWorkspace:
 
     def start_execution(self, body: dict[str, object]) -> ExecutionResponse:
         self.require_revision(body, required=True)
-        if self._proposal is None or body.get("proposal_id") != self._proposal.id:
+        proposal = self._proposal
+        if proposal is None or body.get("proposal_id") != proposal.id:
             raise WorkspaceConflict(
                 "this proposal is no longer current; reload and review before applying it"
             )
-        if self.plan is None:
-            raise ValueError("solve a route in this server session before starting execution")
-        if not self.plan.result.certificate.feasibility_verified:
-            raise ValueError(
-                "the current solver result has no independently verified feasible route"
-            )
-        constraints = self.plan.problem.constraints
+        plan = proposal.plan
+        constraints = plan.problem.constraints
         if (
             constraints.collateral_mode is CollateralMode.LOCKED
-            and self.plan.result.selected_contract_ids
+            and plan.result.selected_contract_ids
             and body.get("confirm_locked_acceptance") is not True
         ):
             raise ValueError(
                 "locked mode requires confirmation that every selected contract was accepted in EVE"
             )
-        state = self.planner.arm(
-            self.plan,
+        state = self.planner.apply_plan(
+            plan,
             at=max(self.clock(), constraints.snapshot_time),
             previous=self.trip,
         )
-        self._commit(observation=self.observation, trip=state, raw_plan=self._proposal.payload)
-        return {
-            "execution": responses.trip_response(self.trip, self.graph, self.clock()),
-            "plan": self.plan_payload,
-            **self._transition_identity(),
-        }
-
-    def _require_applied_pickup(self, trip: CourierTrip, contract_id: int) -> None:
-        # Accepted obligations remain actionable even while reviewing another route.
-        if trip.collateral_mode is CollateralMode.LOCKED or any(
-            shipment.contract.contract_id == contract_id for shipment in trip.active_shipments
-        ):
-            return
-        applied = self._state.plan
-        if (
-            self._proposal is not None
-            or applied is None
-            or contract_id not in applied["summary"]["selected_contract_ids"]
-        ):
-            raise ValueError("apply a route containing this job before recording pickup")
+        self._commit(observation=proposal.snapshot, trip=state, raw_plan=proposal.payload)
+        return self._view.execution(self._transition_identity(), self.clock())
 
     def record_action(self, body: dict[str, object]) -> ExecutionResponse:
         self.require_revision(body)
@@ -399,18 +290,19 @@ class PlanningWorkspace:
             except ValueError as error:
                 raise ValueError("contract_id must be an integer") from error
             if action == "pickup":
-                self._require_applied_pickup(self.trip, contract_id)
-                state = self.trip.pick_up(self.snapshot, self.graph, contract_id, at)
+                state = self.trip.pick_up(
+                    self.snapshot,
+                    self.graph,
+                    contract_id,
+                    at,
+                    reviewing_plan=self._proposal is not None,
+                )
             else:
                 state = self.trip.deliver(contract_id, at)
         else:
             raise ValueError("action must be 'pickup', 'delivery', or 'route_system'")
         self._commit(observation=self._state.observation, trip=state, raw_plan=self._state.plan)
-        return {
-            "execution": responses.trip_response(self.trip, self.graph, self.clock()),
-            "plan": self.plan_payload,
-            **self._transition_identity(),
-        }
+        return self._view.execution(self._transition_identity(), self.clock())
 
     def replan(self, body: dict[str, object]) -> PlanResponse:
         return self._operate(Operation.REPLAN, body)
@@ -418,7 +310,7 @@ class PlanningWorkspace:
     def reset_execution(self, body: dict[str, object] | None = None) -> ExecutionResponse:
         self.require_revision(body or {})
         self._commit(observation=self.observation, trip=None, raw_plan=None)
-        return {"execution": None, "plan": None, **self._transition_identity()}
+        return self._view.execution(self._transition_identity(), self.clock())
 
     def extend_horizon(self, body: dict[str, object]) -> ExecutionResponse:
         self.require_revision(body)
@@ -431,8 +323,4 @@ class PlanningWorkspace:
             additional_seconds=minutes * 60, at=max(self.clock(), self.trip.current_time)
         )
         self._commit(observation=self.observation, trip=state, raw_plan=None)
-        return {
-            "execution": responses.trip_response(self.trip, self.graph, self.clock()),
-            "plan": None,
-            **self._transition_identity(),
-        }
+        return self._view.execution(self._transition_identity(), self.clock())

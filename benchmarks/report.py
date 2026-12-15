@@ -57,9 +57,9 @@ def measure_solve(
         solver=c.solver_name,
         solver_status=c.solver_status,
         solver_wall=c.wall_time_seconds,
-        master_status=c.system_relaxation_status,
-        master_wall=c.system_relaxation_wall_time_seconds,
-        compact_wall=c.compact_search_seconds,
+        trip_flow_status=c.trip_flow_status,
+        trip_flow_wall=c.trip_flow_seconds,
+        native_search_wall=c.native_search_seconds,
         branches=c.branches,
         conflicts=c.conflicts,
     )

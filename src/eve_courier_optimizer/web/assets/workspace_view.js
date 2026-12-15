@@ -83,8 +83,8 @@ function renderFlight(execution) {
   $("#reset-execution").classList.toggle("danger", !execution.can_end_safely);
 }
 
-/** @param {Plan | null} plan @param {Execution | null} execution @param {boolean} canArm */
-export function renderTrip(plan, execution, canArm) {
+/** @param {Plan | null} plan @param {Execution | null} execution @param {boolean} canApplyPlan */
+export function renderTrip(plan, execution, canApplyPlan) {
   const flying = !!execution;
   $("#live-tools").classList.toggle("hidden", !flying);
   for (const selector of ["#market", "#trip-settings", "#flight-timing"]) {
@@ -93,9 +93,9 @@ export function renderTrip(plan, execution, canArm) {
   $(".advanced summary").textContent = flying ? "Search settings" : "Timing & limits";
   if (execution) renderFlight(execution);
   $("#route-card").classList.toggle("hidden", !plan);
-  const hasStops = renderRoute(plan, execution, flying && canArm);
+  const hasStops = renderRoute(plan, execution, flying && canApplyPlan);
   if (plan) renderSummary(plan, hasStops);
-  $("#commit-box").classList.toggle("hidden", !canArm || !hasStops);
+  $("#commit-box").classList.toggle("hidden", !canApplyPlan || !hasStops);
 
   const locked = plan?.model.collateral_mode === "locked" && plan.summary.selected_contract_ids.length > 0;
   $("#locked-confirm-row").classList.toggle("hidden", !locked);

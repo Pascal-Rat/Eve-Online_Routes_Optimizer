@@ -48,6 +48,7 @@ def trip_to_dict(state: CourierTrip) -> dict[str, Any]:
             "service_seconds": state.travel.service_seconds,
         },
         "security": security_policy_to_dict(state.security),
+        "pending_pickup_ids": sorted(state.pending_pickup_ids),
         "completed_contract_ids": list(state.completed_contract_ids),
         "active_shipments": [
             {
@@ -120,6 +121,11 @@ def trip_from_dict(payload: dict[str, object]) -> CourierTrip:
             else None
         ),
         active_shipments=tuple(active),
+        # Older trips retain their commitments. Replan before accepting new jobs.
+        pending_pickup_ids=frozenset(
+            json_int(item, "pending pickup ID")
+            for item in json_array(payload.get("pending_pickup_ids", []), "pending_pickup_ids")
+        ),
         completed_contract_ids=tuple(
             json_int(item, "completed contract ID") for item in raw_completed
         ),

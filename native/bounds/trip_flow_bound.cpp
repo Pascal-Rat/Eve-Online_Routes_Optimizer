@@ -1,4 +1,5 @@
 #include "trip_flow_model.hpp"
+#include "../search_policy.hpp"
 #include <ortools/sat/cp_model_solver.h>
 #include <cmath>
 #include <iostream>
@@ -43,7 +44,7 @@ TripFlowBound computeTripFlowBound(const IndexedRouteProblem& problem,
     auto deadline = searchDeadline(seconds);
     TripFlowBound result;
     result.systems = int(problem.distance.size());
-    if (!problem.tripFlowSkipReason().empty() || Clock::now() >= deadline) return result;
+    if (tripFlowExclusion(problem) || Clock::now() >= deadline) return result;
     const Amount total = problem.totalReward();
     TripFlowModel flow(problem, deadline, incumbent);
     // A verified failed selection remains impossible with any extra jobs.

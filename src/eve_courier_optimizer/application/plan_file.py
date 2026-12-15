@@ -10,15 +10,30 @@ from eve_courier_optimizer.application.plan_contract import (
 from eve_courier_optimizer.application.plan_contract import (
     validate_saved_plan as validate_saved_plan,
 )
-from eve_courier_optimizer.domain import SolveResult, isk_units_to_decimal, volume_units_to_decimal
+from eve_courier_optimizer.domain import (
+    SolveResult,
+    SolverStatus,
+    isk_units_to_decimal,
+    volume_units_to_decimal,
+)
 from eve_courier_optimizer.jsonio import write_json
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.security import security_policy_to_dict
+
+# Schema 3 readers still recognize the original solver labels.
+_SCHEMA_3_STATUS = {
+    SolverStatus.TRIP_FLOW_BOUND: "MASTER_BOUND",
+    SolverStatus.TRIP_FLOW_BOUND_MATCHED: "MASTER_BOUND_MATCHED",
+    SolverStatus.TRIP_FLOW_INFEASIBLE: "MASTER_INFEASIBLE",
+    SolverStatus.SINGLE_LANE_PACKING_OPTIMAL: "NATIVE_BATCH_OPTIMAL",
+    SolverStatus.SINGLE_LANE_PACKING_INFEASIBLE: "NATIVE_BATCH_INFEASIBLE",
+}
 
 
 def solve_result_to_dict(result: SolveResult, problem: RouteProblem) -> PlanPayload:
     """Map domain objects to the versioned, stable JSON response schema."""
 
+    problem.require_result(result)
     certificate = result.certificate
     payload = {
         "schema_version": 3,
@@ -30,7 +45,9 @@ def solve_result_to_dict(result: SolveResult, problem: RouteProblem) -> PlanPayl
         },
         "certificate": {
             "status": certificate.status.value,
-            "solver_status": certificate.solver_status,
+            "solver_status": _SCHEMA_3_STATUS.get(
+                certificate.solver_status, certificate.solver_status.value
+            ),
             "objective_units": certificate.objective_units,
             "objective_isk": (
                 str(isk_units_to_decimal(certificate.objective_units))
@@ -55,17 +72,15 @@ def solve_result_to_dict(result: SolveResult, problem: RouteProblem) -> PlanPayl
             "feasibility_verified": certificate.feasibility_verified,
             "independent_reference_verified": certificate.independent_reference_verified,
             "bound_strengthening": {
-                "system_relaxation_status": certificate.system_relaxation_status,
-                "system_relaxation_bound_units": certificate.system_relaxation_bound_units,
+                "system_relaxation_status": certificate.trip_flow_status,
+                "system_relaxation_bound_units": certificate.trip_flow_bound_units,
                 "system_relaxation_bound_isk": (
-                    str(isk_units_to_decimal(certificate.system_relaxation_bound_units))
-                    if certificate.system_relaxation_bound_units is not None
+                    str(isk_units_to_decimal(certificate.trip_flow_bound_units))
+                    if certificate.trip_flow_bound_units is not None
                     else None
                 ),
-                "system_relaxation_wall_time_seconds": (
-                    certificate.system_relaxation_wall_time_seconds
-                ),
-                "system_relaxation_systems": certificate.system_relaxation_systems,
+                "system_relaxation_wall_time_seconds": certificate.trip_flow_seconds,
+                "system_relaxation_systems": certificate.trip_flow_systems,
                 "incompatibility_pairs": certificate.incompatibility_pairs,
                 "incompatibility_cliques": certificate.incompatibility_cliques,
                 # Retired diagnostics remain in version 3 for existing readers.

@@ -99,8 +99,8 @@ function stopRow(leg, step, loop) {
   return row;
 }
 
-/** @param {Plan | null} plan @param {Execution | null} execution @param {boolean} pendingArm */
-export function renderRoute(plan, execution, pendingArm) {
+/** @param {Plan | null} plan @param {Execution | null} execution @param {boolean} reviewingPlan */
+export function renderRoute(plan, execution, reviewingPlan) {
   const legs = plan?.travel_legs || [];
   const stops = $("#route-body");
   const fallback = $("#commitment-list");
@@ -129,9 +129,9 @@ export function renderRoute(plan, execution, pendingArm) {
         row.append(label("Done", "complete"));
       } else {
         const button = recordButton(id, step.action);
-        if (!shipment && (pendingArm || execution.collateral_mode === "locked")) {
+        if (!shipment && (reviewingPlan || !execution.pending_pickup_ids.includes(id))) {
           button.disabled = true;
-          button.textContent = pendingArm ? "Await review" : "Not accepted";
+          button.textContent = reviewingPlan ? "Await review" : "Replan required";
         } else if (step.action === "delivery" && !shipment?.picked) {
           button.disabled = true;
           button.textContent = "Await pickup";

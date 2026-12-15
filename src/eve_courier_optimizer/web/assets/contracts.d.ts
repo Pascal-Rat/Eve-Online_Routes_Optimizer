@@ -82,6 +82,7 @@ export interface ExecutionPayload {
   max_simultaneous_contracts: number | null;
   travel: TravelPayload;
   security: ExecutionSecurity;
+  pending_pickup_ids: Array<number>;
   completed_contract_ids: Array<number>;
   active_shipments: Array<ActiveShipmentPayload>;
   current_system_name: string | null;

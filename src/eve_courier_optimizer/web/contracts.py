@@ -89,6 +89,7 @@ class ExecutionPayload(TypedDict):
     max_simultaneous_contracts: int | None
     travel: TravelPayload
     security: ExecutionSecurity
+    pending_pickup_ids: list[int]
     completed_contract_ids: list[int]
     active_shipments: list[ActiveShipmentPayload]
     current_system_name: str | None

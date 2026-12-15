@@ -9,11 +9,13 @@ find_package(pybind11 CONFIG REQUIRED)
 pybind11_add_module(_native NO_EXTRAS
     native/route_bindings.cpp
     native/indexed_route_problem.cpp
+    native/search_policy.cpp
     native/route_builder.cpp
     native/single_lane_packing.cpp
     native/collateral_knapsack.cpp
     native/contract_selection.cpp
     native/system_itineraries.cpp
+    native/itinerary_paths.cpp
     native/itinerary_assignment.cpp
     native/itinerary_bounds.cpp
     native/stop_order_search.cpp

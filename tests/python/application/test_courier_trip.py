@@ -7,8 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from eve_courier_optimizer.application.courier_trip import CourierTrip
-from eve_courier_optimizer.application.trip_file import read_trip, write_trip
+from eve_courier_optimizer.application.planner import CourierPlanner
+from eve_courier_optimizer.application.trip_file import (
+    read_trip,
+    trip_from_dict,
+    trip_to_dict,
+    write_trip,
+)
 from eve_courier_optimizer.domain import (
     CollateralMode,
     GateEvidence,
@@ -18,8 +23,6 @@ from eve_courier_optimizer.domain import (
     SystemKillActivity,
     ThreatCategory,
 )
-from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
-from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from tests.support.scenarios import make_contract, make_snapshot
 from tests.support.scenarios import trip_constraints as constraints
@@ -32,11 +35,10 @@ def test_locked_plan_becomes_mandatory_commitment_and_can_advance(
 ) -> None:
     public = make_contract(now, 1, 101, 102, reward=500)
     snapshot = make_snapshot(now, public)
-    problem = RouteProblem.from_snapshot(
-        snapshot, tiny_graph, constraints(now, CollateralMode.LOCKED)
+    planner = CourierPlanner(tiny_graph)
+    state = planner.apply_plan(
+        planner.solve(snapshot, constraints(now, CollateralMode.LOCKED)), at=now
     )
-    result = RouteOptimizer(problem, tiny_graph, config=SolverConfig(max_time_seconds=10)).solve()
-    state = CourierTrip.from_plan(problem.constraints, problem.contracts, (), result)
     assert len(state.active_shipments) == 1
     assert not state.active_shipments[0].picked
 
@@ -59,11 +61,10 @@ def test_rolling_pickup_accepts_new_contract_and_replan_uses_remaining_time(
 ) -> None:
     public = make_contract(now, 1, 101, 102, reward=500)
     snapshot = make_snapshot(now, public)
-    problem = RouteProblem.from_snapshot(
-        snapshot, tiny_graph, constraints(now, CollateralMode.ROLLING)
+    planner = CourierPlanner(tiny_graph)
+    state = planner.apply_plan(
+        planner.solve(snapshot, constraints(now, CollateralMode.ROLLING)), at=now
     )
-    result = RouteOptimizer(problem, tiny_graph, config=SolverConfig(max_time_seconds=10)).solve()
-    state = CourierTrip.from_plan(problem.constraints, problem.contracts, (), result)
     assert not state.active_shipments
     picked = state.pick_up(snapshot, tiny_graph, 1, now + timedelta(minutes=5))
     assert picked.active_shipments[0].picked
@@ -85,9 +86,8 @@ def test_execution_preserves_original_loop_waypoints_and_parcel_limit(
         max_simultaneous_contracts=1,
     )
     snapshot = make_snapshot(now)
-    problem = RouteProblem.from_snapshot(snapshot, tiny_graph, route_constraints)
-    result = RouteOptimizer(problem, tiny_graph, config=SolverConfig(max_time_seconds=10)).solve()
-    state = CourierTrip.from_plan(route_constraints, (), (), result)
+    planner = CourierPlanner(tiny_graph)
+    state = planner.apply_plan(planner.solve(snapshot, route_constraints), at=now)
 
     assert state.terminal_system_id == 1
     assert state.remaining_required_system_ids == frozenset({3})
@@ -122,9 +122,8 @@ def test_execution_enforces_simultaneous_contract_limit_on_real_pickups(
         constraints(now, CollateralMode.ROLLING),
         max_simultaneous_contracts=1,
     )
-    problem = RouteProblem.from_snapshot(snapshot, tiny_graph, limited)
-    result = RouteOptimizer(problem, tiny_graph, config=SolverConfig(max_time_seconds=10)).solve()
-    state = CourierTrip.from_plan(limited, problem.contracts, (), result)
+    planner = CourierPlanner(tiny_graph)
+    state = planner.apply_plan(planner.solve(snapshot, limited), at=now)
 
     picked = state.pick_up(snapshot, tiny_graph, 1, now + timedelta(minutes=1))
     with pytest.raises(ValueError, match="simultaneous-contract limit"):
@@ -137,12 +136,12 @@ def test_execution_state_rejects_illegal_transitions(
 ) -> None:
     public = make_contract(now, 1, 101, 102, collateral=500)
     snapshot = make_snapshot(now, public)
-    problem = RouteProblem.from_snapshot(
-        snapshot, tiny_graph, constraints(now, CollateralMode.ROLLING)
+    planner = CourierPlanner(tiny_graph)
+    state = planner.apply_plan(
+        planner.solve(snapshot, constraints(now, CollateralMode.ROLLING)), at=now
     )
-    result = RouteOptimizer(problem, tiny_graph, config=SolverConfig(max_time_seconds=10)).solve()
-    state = CourierTrip.from_plan(problem.constraints, problem.contracts, (), result)
-    with pytest.raises(ValueError, match="collateral"):
+    assert not state.pending_pickup_ids
+    with pytest.raises(ValueError, match="apply a route"):
         state.pick_up(snapshot, tiny_graph, 1, now + timedelta(minutes=1))
     with pytest.raises(ValueError, match="not an active"):
         state.deliver(1, now + timedelta(minutes=1))
@@ -167,9 +166,8 @@ def test_replan_refreshes_gank_activity_and_exempts_mandatory_endpoints(
         security=risk_policy,
         required_system_ids=frozenset({3}),
     )
-    problem = RouteProblem.from_snapshot(snapshot, tiny_graph, initial_constraints)
-    result = RouteOptimizer(problem, tiny_graph, config=SolverConfig(max_time_seconds=10)).solve()
-    state = CourierTrip.from_plan(problem.constraints, problem.contracts, (), result)
+    planner = CourierPlanner(tiny_graph)
+    state = planner.apply_plan(planner.solve(snapshot, initial_constraints), at=now)
 
     refreshed = replace(
         snapshot,
@@ -220,17 +218,13 @@ def test_replan_refreshes_gate_threats_and_preserves_auditable_policy(
         threat_gate_radius_m=250_000,
         threat_coverage_region_ids=frozenset({10}),
     )
-    problem = RouteProblem.from_snapshot(
-        snapshot,
-        tiny_graph,
-        replace(
-            constraints(now, CollateralMode.LOCKED),
-            security=policy,
-            required_system_ids=frozenset({3}),
-        ),
+    planner = CourierPlanner(tiny_graph)
+    initial_constraints = replace(
+        constraints(now, CollateralMode.LOCKED),
+        security=policy,
+        required_system_ids=frozenset({3}),
     )
-    result = RouteOptimizer(problem, tiny_graph, config=SolverConfig(max_time_seconds=10)).solve()
-    state = CourierTrip.from_plan(problem.constraints, problem.contracts, (), result)
+    state = planner.apply_plan(planner.solve(snapshot, initial_constraints), at=now)
 
     def event(killmail_id: int, system_id: int) -> GateThreatEvent:
         return GateThreatEvent(
@@ -281,3 +275,56 @@ def test_replan_refreshes_gate_threats_and_preserves_auditable_policy(
                 gate_threat_events=(),
             )
         )
+
+
+def test_replan_requires_the_unchanged_trip(now: datetime, tiny_graph: UniverseGraph) -> None:
+    planner = CourierPlanner(tiny_graph)
+    snapshot = make_snapshot(now, make_contract(now, 1, 101, 102))
+    plan = planner.solve(snapshot, constraints(now, CollateralMode.ROLLING))
+    trip = planner.apply_plan(plan, at=now)
+    preview = planner.replan(snapshot, trip)
+    picked = trip.pick_up(snapshot, tiny_graph, 1, now)
+    for proposal, previous in (
+        (preview, picked),
+        (preview, None),
+        (plan, picked),
+        (preview, trip.extend_horizon(at=now, additional_seconds=1)),
+    ):
+        with pytest.raises(ValueError, match="trip changed"):
+            planner.apply_plan(proposal, at=now, previous=previous)
+    assert planner.apply_plan(preview, at=now, previous=trip) == trip
+
+
+def test_only_applied_rolling_jobs_survive_reload(now: datetime, tiny_graph: UniverseGraph) -> None:
+    planner = CourierPlanner(tiny_graph)
+    snapshot = make_snapshot(
+        now, make_contract(now, 1, 101, 102, reward=1), make_contract(now, 2, 101, 102, reward=100)
+    )
+    plan = planner.solve(snapshot, constraints(now, CollateralMode.ROLLING), max_candidates=1)
+    payload = trip_to_dict(planner.apply_plan(plan, at=now))
+    trip = trip_from_dict(payload)
+    assert trip.pending_pickup_ids == {2}
+    with pytest.raises(ValueError, match="apply a route"):
+        trip.pick_up(snapshot, tiny_graph, 1, now)
+    assert not trip.pick_up(snapshot, tiny_graph, 2, now).pending_pickup_ids
+    del payload["pending_pickup_ids"]
+    with pytest.raises(ValueError, match="apply a route"):
+        trip_from_dict(payload).pick_up(snapshot, tiny_graph, 2, now)
+
+
+def test_approved_pickups_still_share_the_wallet(now: datetime, tiny_graph: UniverseGraph) -> None:
+    snapshot = make_snapshot(
+        now, *(make_contract(now, i, 101, 102, volume=1, collateral=150) for i in (1, 2))
+    )
+    planner = CourierPlanner(tiny_graph)
+    plan = planner.solve(snapshot, constraints(now, CollateralMode.ROLLING))
+    trip = planner.apply_plan(plan, at=now)
+    assert trip.pending_pickup_ids == {1, 2}
+    picked = trip.pick_up(snapshot, tiny_graph, 1, now)
+    with pytest.raises(ValueError, match="collateral"):
+        picked.pick_up(snapshot, tiny_graph, 2, now)
+    delivered = picked.deliver(1, now + timedelta(minutes=1))
+    assert (
+        delivered.pick_up(snapshot, tiny_graph, 2, now + timedelta(minutes=2)).pending_pickup_ids
+        == frozenset()
+    )

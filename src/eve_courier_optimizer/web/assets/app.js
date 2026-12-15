@@ -12,7 +12,7 @@ import { renderSnapshot, renderTrip, updateSnapshotAge } from "./workspace_view.
 /** @typedef {{revision: number, proposal_id: string | null}} Identity */
 /** @type {{snapshot: Snapshot | null, plan: Plan | null, execution: Execution | null,
  * busy: boolean, revision: number | null, proposalId: string | null,
- * readonly canArm: boolean, readonly pendingArm: boolean}} */
+ * readonly canApplyPlan: boolean, readonly reviewingPlan: boolean}} */
 const state = {
   snapshot: null,
   plan: null,
@@ -20,8 +20,8 @@ const state = {
   busy: false,
   revision: null,
   proposalId: null,
-  get canArm() { return Boolean(this.proposalId && this.plan?.certificate?.feasibility_verified); },
-  get pendingArm() { return this.canArm && Boolean(this.execution); },
+  get canApplyPlan() { return Boolean(this.proposalId && this.plan?.certificate?.feasibility_verified); },
+  get reviewingPlan() { return this.canApplyPlan && Boolean(this.execution); },
 };
 
 const form = new PlanningForm();
@@ -76,7 +76,7 @@ async function withBusy(title, detail, action) {
 }
 
 function updateButtons() {
-  $("#start-execution").disabled = state.busy || !state.canArm;
+  $("#start-execution").disabled = state.busy || !state.canApplyPlan;
   const hasSnapshot = Boolean(state.snapshot);
   const live = Boolean(state.execution);
   $("#scan-button").disabled = state.busy || live;
@@ -97,7 +97,7 @@ function setTrip(plan, execution) {
   if (state.plan !== plan) $("#locked-confirm").checked = false;
   state.plan = plan;
   state.execution = execution;
-  renderTrip(plan, execution, state.canArm);
+  renderTrip(plan, execution, state.canApplyPlan);
   if (execution) renderRank(null);
   updateButtons();
 }
@@ -135,9 +135,9 @@ async function loadStatus() {
       showNotice("warning", "Saved proposal needs attention.", payload.warnings.join(" "));
     } else if (payload.snapshot_requires_refresh) {
       showNotice("warning", "Map updated.", "Refresh contracts before planning.");
-    } else if (state.pendingArm) {
+    } else if (state.reviewingPlan) {
       reviewNewRoute();
-    } else if (!state.execution && state.plan?.certificate.feasibility_verified && !state.canArm) {
+    } else if (!state.execution && state.plan?.certificate.feasibility_verified && !state.canApplyPlan) {
       showNotice("info", "Saved route.", "Use Find route again before starting this trip.");
     }
   } catch (error) {
@@ -257,7 +257,7 @@ async function replan() {
   setSnapshot(result.snapshot);
   form.hydratePlannerFromPlan(result.plan);
   setTrip(result.plan, result.execution);
-  if (state.pendingArm) reviewNewRoute();
+  if (state.reviewingPlan) reviewNewRoute();
 }
 
 function reviewNewRoute() {

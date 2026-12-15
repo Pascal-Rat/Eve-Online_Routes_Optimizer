@@ -45,6 +45,7 @@ Next time, run just the last command. [Build from source](docs/BENCHMARKS.md) fo
 
 The tracker cannot accept or cancel contracts in EVE. Restarting restores the applied route
 and accepted jobs. Run **Find route** or **Refresh & replan** again for an unapplied preview.
+For older trip files, replan once before accepting new **At pickup** jobs.
 
 [How the solver works](docs/HOW_THE_SOLVER_WORKS.md) · [CLI and benchmarks](docs/BENCHMARKS.md) ·
 [Storage and security](SECURITY.md)

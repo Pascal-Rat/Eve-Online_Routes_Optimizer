@@ -128,7 +128,7 @@ def test_web_application_full_locked_workflow(
         == "Beta"
     )
 
-    # Arming is deliberately one-shot: it cannot rewind a live session to an older solved state.
+    # Applying an old plan cannot rewind a live session.
     with pytest.raises(WorkspaceConflict, match="no longer current"):
         app.start_execution(proposal_input(app, {"confirm_locked_acceptance": True}))
 

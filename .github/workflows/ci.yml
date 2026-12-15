@@ -43,6 +43,7 @@ jobs:
       - run: python -m benchmarks.run_frozen --time-limit 10
       - run: python -m benchmarks.run_empire --time-limit 60
       - run: python -m benchmarks.run_features
+      - run: python -m benchmarks.run_boundaries
   browser:
     runs-on: ubuntu-latest
     timeout-minutes: 10

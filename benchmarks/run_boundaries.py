@@ -7,7 +7,7 @@ from datetime import timedelta
 from time import perf_counter
 
 from benchmarks.run_stress import prepare_case
-from eve_courier_optimizer._native import IndexedRouteProblem
+from eve_courier_optimizer._native import ExactStrategy, IndexedRouteProblem
 from eve_courier_optimizer.domain import ContractSnapshot, PublicCourierContract
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
 from eve_courier_optimizer.routing.route_problem import RouteProblem
@@ -88,27 +88,52 @@ def unit_trips(
 
 
 def measure(
-    label: str, problem: IndexedRouteProblem, floor: int, optimum: int, expected: str
+    label: str,
+    problem: IndexedRouteProblem,
+    floor: int,
+    optimum: int,
+    expected: ExactStrategy,
+    reason: str = "",
 ) -> None:
     start = perf_counter()
-    (complete, reward, route, states), _, method = problem.maximize_reward(floor, 5)
+    exact = problem.maximize_reward(floor, 5)
     elapsed = perf_counter() - start
-    if not complete or reward != optimum or route is None or expected not in method:
-        raise AssertionError(f"{label} returned {reward} via {method}, complete={complete}")
-    print(f"{label:<19} {1000 * elapsed:8.2f}ms  {states:8} states  {method}")
+    result = exact.search
+    if (
+        not result.complete
+        or result.reward != optimum
+        or result.route is None
+        or exact.strategy != expected
+        or exact.fallback_reason != reason
+    ):
+        raise AssertionError(
+            f"{label} returned {result.reward} via {exact.strategy} {exact.fallback_reason}"
+            f", complete={result.complete}"
+        )
+    print(
+        f"{label:<19} {1000 * elapsed:8.2f}ms  {result.explored_states:8} states  "
+        f"{exact.strategy.name} {exact.fallback_reason}"
+    )
 
 
 def check_exact_search() -> None:
     for size in (28, 29):
         problem = unit_trips(2, 2 * size, [(0, 1)] * size, mandatory=True)
-        measure(f"cache / {size} jobs", problem, -1, size, "contract selection")
+        measure(
+            f"cache / {size} jobs",
+            problem,
+            -1,
+            size,
+            ExactStrategy.CONTRACT_SELECTION,
+            "no incumbent",
+        )
     for ports in (10, 11, 22):
         problem = unit_trips(ports, 4, [(0, i) for i in range(1, ports)] * 3)
-        measure(f"{ports} ports", problem, 5, 9, "system visits")
-    for size, legs, method in (
-        (64, 31, "system visits"),
-        (65, 31, "task mask"),
-        (64, 32, "leg count"),
+        measure(f"{ports} ports", problem, 5, 9, ExactStrategy.SYSTEM_VISITS)
+    for size, legs, method, reason in (
+        (64, 31, ExactStrategy.SYSTEM_VISITS, ""),
+        (65, 31, ExactStrategy.CONTRACT_SELECTION, "task mask"),
+        (64, 32, ExactStrategy.CONTRACT_SELECTION, "leg count"),
     ):
         measure(
             f"{size} jobs / {legs} legs",
@@ -116,20 +141,28 @@ def check_exact_search() -> None:
             size - 1,
             size,
             method,
+            reason,
         )
     # The complete graph exceeds the path index allowance. An ordered ring
     # of jobs still admits a short witness through the general fallback.
     ring = [(i, (i + 1) % 12) for i in range(12)] + [(11, 0)]
-    measure("path index budget", unit_trips(12, 12, ring), 12, 13, "path index budget")
+    measure(
+        "path index budget",
+        unit_trips(12, 12, ring),
+        12,
+        13,
+        ExactStrategy.CONTRACT_SELECTION,
+        "path index budget",
+    )
 
 
 def check_trip_flow() -> None:
     for ports, jobs, reward, expected in (
-        (256, 1, 1, ""),
+        (256, 1, 1, None),
         (257, 1, 1, "system limit"),
-        (2, 1024, 1, ""),
+        (2, 1024, 1, None),
         (2, 1025, 1, "task limit"),
-        (2, 1, 2**53 - 1, ""),
+        (2, 1, 2**53 - 1, None),
         (2, 1, 2**53, "objective precision"),
     ):
         start = perf_counter()

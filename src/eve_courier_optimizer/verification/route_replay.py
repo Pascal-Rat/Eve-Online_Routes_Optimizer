@@ -27,6 +27,8 @@ from eve_courier_optimizer.routing.universe import UniverseGraph
 
 @dataclass(frozen=True, slots=True)
 class SimulationResult:
+    problem: RouteProblem
+    selected_contract_ids: tuple[int, ...]
     steps: tuple[RouteStep, ...]
     travel_legs: tuple[TravelLeg, ...]
     total_reward_units: int
@@ -40,17 +42,23 @@ class SimulationResult:
 
 @dataclass(frozen=True, slots=True)
 class VerifiedRoute:
-    selected_contract_ids: tuple[int, ...]
     simulation: SimulationResult
-    problem: RouteProblem
+
+    @property
+    def selected_contract_ids(self) -> tuple[int, ...]:
+        return self.simulation.selected_contract_ids
 
     def __post_init__(self) -> None:
         if not self.simulation.report.valid:
             raise ValueError("incumbent must pass independent route verification")
 
     @property
+    def reward_units(self) -> int:
+        return self.simulation.total_reward_units
+
+    @property
     def quality(self) -> tuple[int, int]:
-        return self.simulation.total_reward_units, -self.simulation.finish_seconds
+        return self.reward_units, -self.simulation.finish_seconds
 
     @classmethod
     def verify(
@@ -66,11 +74,11 @@ class VerifiedRoute:
                 "solver route failed independent verification: "
                 + "; ".join(simulation.report.violations)
             )
-        return cls(selected_contract_ids, simulation, problem)
+        return cls(simulation)
 
     def require_problem(self, problem: RouteProblem) -> None:
         """A feasible reward floor is valid only for the problem that was independently replayed."""
-        if self.problem != problem:
+        if self.simulation.problem != problem:
             raise ValueError("verified incumbent belongs to a different route problem")
 
 
@@ -537,6 +545,8 @@ def simulate_and_verify(
     )
 
     return SimulationResult(
+        problem=problem,
+        selected_contract_ids=selected_contract_ids,
         steps=tuple(state.steps),
         travel_legs=tuple(state.travel_legs),
         total_reward_units=state.earned_reward_units,

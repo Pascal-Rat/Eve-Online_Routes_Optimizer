@@ -414,6 +414,11 @@ export const schemas = {
           }
         ]
       },
+      "pending_pickup_ids": {
+        "array": {
+          "type": "integer"
+        }
+      },
       "remaining_required_system_ids": {
         "array": {
           "type": "integer"
@@ -472,6 +477,7 @@ export const schemas = {
       "max_simultaneous_contracts",
       "travel",
       "security",
+      "pending_pickup_ids",
       "completed_contract_ids",
       "active_shipments",
       "current_system_name",

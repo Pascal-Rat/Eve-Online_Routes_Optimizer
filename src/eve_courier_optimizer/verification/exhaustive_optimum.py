@@ -13,9 +13,23 @@ from eve_courier_optimizer.routing.route_problem import RouteProblem
 
 @dataclass(frozen=True, slots=True)
 class ExhaustiveOptimum:
+    problem: RouteProblem
     objective_units: int | None
     explored_states: int
     complete: bool = True
+
+
+def reference_skip_reason(problem: RouteProblem, contract_limit: int) -> str | None:
+    if problem.constraints.collateral_mode is not CollateralMode.LOCKED:
+        return "reference solver currently supports locked collateral only"
+    if problem.active_shipments:
+        return "reference solver currently requires no active shipments"
+    if problem.constraints.required_system_ids:
+        return "reference solver currently does not support required waypoint systems"
+    if len(problem.contracts) > contract_limit:
+        return f"reference solver limit is {contract_limit} contracts"
+
+    return None
 
 
 def solve_exhaustively(
@@ -32,14 +46,8 @@ def solve_exhaustively(
 
     constraints = problem.constraints
     contracts = problem.contracts
-    if constraints.collateral_mode is not CollateralMode.LOCKED:
-        raise ValueError("reference solver currently supports locked collateral only")
-    if problem.active_shipments:
-        raise ValueError("reference solver currently requires no active shipments")
-    if constraints.required_system_ids:
-        raise ValueError("reference solver currently does not support required waypoint systems")
-    if len(contracts) > contract_limit:
-        raise ValueError(f"reference solver limit is {contract_limit} contracts")
+    if reason := reference_skip_reason(problem, contract_limit):
+        raise ValueError(reason)
 
     contract_count = len(contracts)
     cargo_volume_by_index = [contract.volume_units for contract in contracts]
@@ -82,7 +90,9 @@ def solve_exhaustively(
 
     while states_to_explore:
         if time.perf_counter() >= deadline:
-            return ExhaustiveOptimum(best_reward_units, explored_state_count, complete=False)
+            return ExhaustiveOptimum(
+                problem, best_reward_units, explored_state_count, complete=False
+            )
         (
             elapsed_seconds,
             _,
@@ -200,6 +210,7 @@ def solve_exhaustively(
                 )
 
     return ExhaustiveOptimum(
+        problem=problem,
         objective_units=best_reward_units,
         explored_states=explored_state_count,
     )

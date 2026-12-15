@@ -9,7 +9,7 @@ from datetime import datetime
 import pytest
 from ortools.sat.python import cp_model
 
-from eve_courier_optimizer._native import IndexedRouteProblem
+from eve_courier_optimizer._native import ExactStrategy, IndexedRouteProblem
 from eve_courier_optimizer.domain import CollateralMode, TravelTimeModel
 from eve_courier_optimizer.optimization.native_route_solver import NativeRouteSolver
 from eve_courier_optimizer.routing.route_problem import RouteProblem
@@ -58,7 +58,7 @@ def test_repeated_visits_match_event_circuit(now: datetime, tiny_graph: Universe
             travel=TravelTimeModel(10, case % 2),
         )
         problem = RouteProblem.from_snapshot(make_snapshot(now, *jobs), tiny_graph, constraints)
-        engine = NativeRouteSolver.from_problem(problem, tiny_graph)
+        engine = NativeRouteSolver(problem, tiny_graph)
         seed = engine.build_initial_route()
         assert seed is not None
         answer = engine.maximize_reward(seed, 3, workers=1 + case % 2)
@@ -73,7 +73,7 @@ def test_repeated_visits_match_event_circuit(now: datetime, tiny_graph: Universe
             seed = VerifiedRoute.verify(
                 problem, tiny_graph, answer.visits, answer.selected_contract_ids
             )
-        assert seed.quality[0] == answer.upper_bound_units
+        assert seed.reward_units == answer.upper_bound_units
 
 
 @pytest.mark.parametrize("workers", [1, 4])
@@ -92,11 +92,12 @@ def test_odd_closed_trip_releases_resources_before_loading(workers: int) -> None
         collateral_budget=16,
         rolling_collateral=True,
     )
-    (complete, reward, route, _), _, _ = problem.maximize_reward(28, 1, workers)
-    assert complete and reward == 42
-    assert route == [1, 2, -1, -2, 3, 4, -3, -4, 5, 6, -5, -6]
-    (done, floor, witness, _), _, _ = problem.maximize_reward(28, 0, workers)
-    assert not done and floor == 28 and witness is None
+    exact = problem.maximize_reward(28, 1, workers)
+    result = exact.search
+    assert result.complete and result.reward == 42
+    assert result.route == [1, 2, -1, -2, 3, 4, -3, -4, 5, 6, -5, -6]
+    interrupted = problem.maximize_reward(28, 0, workers).search
+    assert not interrupted.complete and interrupted.reward == 28 and interrupted.route is None
 
 
 @pytest.mark.parametrize("size", [63, 64, 65])
@@ -113,9 +114,10 @@ def test_task_mask_never_truncates_a_manifest(size: int) -> None:
         collateral_budget=0,
         rolling_collateral=True,
     )
-    (complete, reward, route, _), _, _ = problem.maximize_reward(size - 1, 2)
-    assert complete and reward == size and route
-    assert sorted(code for code in route if code > 0) == list(range(1, size + 1))
+    exact = problem.maximize_reward(size - 1, 2)
+    result = exact.search
+    assert result.complete and result.reward == size and result.route
+    assert sorted(code for code in result.route if code > 0) == list(range(1, size + 1))
 
 
 @pytest.mark.parametrize("ports", [10, 11, 16, 22])
@@ -134,7 +136,8 @@ def test_trip_search_is_independent_of_the_partition_limit(ports: int) -> None:
         collateral_budget=9,
         rolling_collateral=True,
     )
-    (complete, reward, route, _), _, strategy = problem.maximize_reward(5, 2)
-    assert strategy == "system visits"
-    assert complete and reward == 9 and route is not None
-    assert len({(abs(code) - 1) % (ports - 1) for code in route}) == 3
+    exact = problem.maximize_reward(5, 2)
+    result = exact.search
+    assert exact.strategy == ExactStrategy.SYSTEM_VISITS
+    assert result.complete and result.reward == 9 and result.route is not None
+    assert len({(abs(code) - 1) % (ports - 1) for code in result.route}) == 3

@@ -106,7 +106,7 @@ def test_resource_work_preserves_rolling_and_active_shipments(
         solver = cp_model.CpSolver()
         solver.parameters.num_search_workers = 1
         status = solver.solve(oracle.model)
-        bound = NativeRouteSolver.from_problem(problem, tiny_graph).compute_trip_flow_bound(
+        bound = NativeRouteSolver(problem, tiny_graph).compute_trip_flow_bound(
             None, deadline=math.inf, limit=3, seed=case, workers=1, log=False
         )
         result = RouteOptimizer(problem, tiny_graph).solve()
@@ -160,9 +160,9 @@ def test_insertion_uses_shared_haul_and_respects_capacity(
         tiny_graph,
         replace(constraints(now, horizon=50), max_simultaneous_contracts=parcel_limit),
     )
-    incumbent = NativeRouteSolver.from_problem(problem, tiny_graph).build_initial_route()
+    incumbent = NativeRouteSolver(problem, tiny_graph).build_initial_route()
     assert incumbent is not None
-    assert incumbent.simulation.report.valid and incumbent.quality[0] == expected_reward
+    assert incumbent.simulation.report.valid and incumbent.reward_units == expected_reward
 
 
 def test_complete_hints_are_feasible_with_waypoints_and_resources(
@@ -179,13 +179,13 @@ def test_complete_hints_are_feasible_with_waypoints_and_resources(
             max_simultaneous_contracts=1,
         ),
     )
-    incumbent = NativeRouteSolver.from_problem(problem, tiny_graph).build_initial_route()
+    incumbent = NativeRouteSolver(problem, tiny_graph).build_initial_route()
     assert incumbent is not None and incumbent.simulation.report.valid
     route = PickupDeliveryModel(problem)
     route.install_incumbent(incumbent)
-    master = SystemTourModel(problem)
-    master.install_incumbent(incumbent)
-    for model in (route.model, master.model):
+    tour = SystemTourModel(problem)
+    tour.install_incumbent(incumbent)
+    for model in (route.model, tour.model):
         assert len(model.proto.solution_hint.vars) == len(cast(Sized, model.proto.variables))  # pyright: ignore[reportUnknownMemberType]
         solver = cp_model.CpSolver()
         solver.parameters.fix_variables_to_their_hinted_value = True
@@ -230,7 +230,7 @@ def test_seed_reward_proof_still_refines_duration(
             secondary_time_seconds=2,
         ),
     ).solve()
-    # The trivial ceiling (small case) or bound-only master proves maximum reward.
+    # The trivial ceiling (small case) or trip flow bound proves maximum reward.
     # Refinement shares the remaining overall allowance and keeps the 44-second loop.
     assert result.certificate.status is ProofStatus.PROVEN_OPTIMAL
     assert result.certificate.feasibility_verified
@@ -248,7 +248,7 @@ def test_duration_search_cannot_replace_a_faster_verified_incumbent(
         tiny_graph,
         constraints(now, horizon=100, collateral=200),
     )
-    incumbent = NativeRouteSolver.from_problem(problem, tiny_graph).build_initial_route()
+    incumbent = NativeRouteSolver(problem, tiny_graph).build_initial_route()
     assert incumbent is not None and incumbent.simulation.finish_seconds == 44
     sequential = tuple(
         PlannedAction(action, cid)
@@ -260,7 +260,7 @@ def test_duration_search_cannot_replace_a_faster_verified_incumbent(
     monkeypatch.setattr(
         NativeRouteSolver,
         "minimize_manifest_jumps",
-        Mock(return_value=(VerifiedRoute(incumbent.selected_contract_ids, slower, problem), True)),
+        Mock(return_value=(VerifiedRoute(slower), True)),
     )
     result = RouteOptimizer(problem, tiny_graph, config=SolverConfig(max_time_seconds=5)).solve()
     assert result.certificate.status is ProofStatus.PROVEN_OPTIMAL
@@ -289,10 +289,10 @@ def test_reconstruction_replaces_blocking_choice_and_preserves_waypoints(
         PlannedWaypoint(2),
     )
     seed = VerifiedRoute.verify(problem, tiny_graph, visits, (1,))
-    assert seed.quality[0] == 600
-    builder = NativeRouteSolver.from_problem(problem, tiny_graph)
+    assert seed.reward_units == 600
+    builder = NativeRouteSolver(problem, tiny_graph)
     improved = builder.improve_route(seed, (2, 3), ceiling=1000, seed=1, deadline=math.inf)
-    assert improved and improved.quality[0] == 1000
+    assert improved and improved.reward_units == 1000
     assert improved.selected_contract_ids == (2, 3)
     assert PlannedWaypoint(2) in improved.simulation.visits
     assert builder.improve_route(improved, (1,), ceiling=1100, seed=1, deadline=0) == improved
@@ -318,7 +318,7 @@ def test_initial_route_honours_active_load_and_reuses_only_released_funds(
         ),
         active_shipments=(shipment,),
     )
-    route = NativeRouteSolver.from_problem(p, tiny_graph).build_initial_route()
+    route = NativeRouteSolver(p, tiny_graph).build_initial_route()
     assert route is not None and route.simulation.report.valid
     assert route.selected_contract_ids == ((2,) if mode == CollateralMode.ROLLING else ())
     expected = [] if picked else [PlannedAction(ActionKind.PICKUP, 1)]

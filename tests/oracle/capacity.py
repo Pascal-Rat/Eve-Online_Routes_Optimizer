@@ -84,7 +84,7 @@ def add_resource_crossing_bounds(
     the terminal-side change (or either possible terminal side for a free finish). A shortest
     distance potential changes by at most one per jump, so the sum of crossings over disjoint
     layers cannot exceed actual travel. Different potentials each bound that same travel;
-    their bounds must never be added together or charged against the shorter master circuit.
+    their bounds must never be added together or charged against the shorter tour circuit.
 
     Consecutive layers with no endpoint between them have identical required demand and
     terminal balance. Their common minimum crossing count may be weighted by their width.
@@ -240,8 +240,8 @@ def add_resource_work_bounds(
     For any 1-Lipschitz potential f, an item from p to d needs at least max(f(d)-f(p), 0)
     positive progress. At every instant the total carried resource is at most C. For a fixed
     terminal, positive progress of the whole route is at most (travel + f(end)-f(start))/2.
-    This gives a necessary selection inequality even when the system master shortcuts revisits.
-    Crucially we use the AVAILABLE travel budget, not the master's shorter selected circuit.
+    This gives a necessary selection inequality even when the system tour model shortcuts revisits.
+    Crucially we use the AVAILABLE travel budget, not the tour model's shorter selected circuit.
     """
     c = problem.constraints
     service = c.travel.service_seconds

@@ -175,11 +175,12 @@ def test_dense_exact_solve_records_and_uses_bound_strengthening(
 
     assert result.certificate.status is ProofStatus.PROVEN_OPTIMAL
     assert result.total_reward_units == 1_900
-    assert result.certificate.system_relaxation_status == "OPTIMAL"
-    assert result.certificate.system_relaxation_bound_units == 1_900
-    assert result.certificate.system_relaxation_systems == 2
-    assert result.certificate.solver_status == "MASTER_BOUND_MATCHED"
+    assert result.certificate.trip_flow_status == "OPTIMAL"
+    assert result.certificate.trip_flow_bound_units == 1_900
+    assert result.certificate.trip_flow_systems == 2
+    assert result.certificate.solver_status == "TRIP_FLOW_BOUND_MATCHED"
     payload = solve_result_to_dict(result, problem)
+    assert payload["certificate"]["solver_status"] == "MASTER_BOUND_MATCHED"
     assert payload["certificate"]["bound_strengthening"]["system_relaxation_bound_units"] == 1_900
     assert payload["certificate"]["bound_strengthening"]["decomposition_proof_closed"] is False
 
@@ -306,7 +307,7 @@ def test_pair_projection_expiry_is_strict_but_completion_deadline_is_inclusive(
     assert build_selection_cuts(problem).pairs == ()
 
 
-def test_master_must_allow_pickup_delivery_system_revisits(
+def test_tour_must_allow_pickup_delivery_system_revisits(
     now: datetime, tiny_graph: UniverseGraph
 ) -> None:
     problem = RouteProblem.from_snapshot(

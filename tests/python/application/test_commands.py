@@ -10,8 +10,10 @@ import pytest
 import eve_courier_optimizer.cli.commands as cli_module
 from eve_courier_optimizer.application.plan_file import solve_result_to_dict, write_solve_result
 from eve_courier_optimizer.application.planner import CourierPlanner
+from eve_courier_optimizer.application.trip_file import read_trip, write_trip
 from eve_courier_optimizer.cli import main
 from eve_courier_optimizer.domain import (
+    CollateralMode,
     ContractSnapshot,
     PlanningConstraints,
     SecurityPolicy,
@@ -22,7 +24,7 @@ from eve_courier_optimizer.eve.http import HttpResponse
 from eve_courier_optimizer.eve.snapshot_file import write_snapshot
 from eve_courier_optimizer.optimization import SolverConfig
 from eve_courier_optimizer.routing.universe import UniverseGraph
-from tests.support.scenarios import make_contract, make_snapshot
+from tests.support.scenarios import make_contract, make_snapshot, trip_constraints
 
 
 class EmptyTransport:
@@ -208,3 +210,41 @@ def test_cli_solve_advance_and_replan_workflow(
         )
         == 0
     )
+
+
+def test_cli_cannot_accept_an_unplanned_rolling_job(
+    now: datetime,
+    tiny_graph: UniverseGraph,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(cli_module, "load_bundled_graph", lambda: tiny_graph)
+    snapshot = make_snapshot(
+        now, make_contract(now, 1, 101, 102, reward=1), make_contract(now, 2, 101, 102, reward=100)
+    )
+    planner = CourierPlanner(tiny_graph)
+    plan = planner.solve(snapshot, trip_constraints(now, CollateralMode.ROLLING), max_candidates=1)
+    trip = planner.apply_plan(plan, at=now)
+    state_path, snapshot_path = tmp_path / "trip.json", tmp_path / "market.json"
+    write_trip(state_path, trip)
+    write_snapshot(snapshot_path, snapshot)
+    args = [
+        "advance",
+        "--state",
+        str(state_path),
+        "--snapshot",
+        str(snapshot_path),
+        "--action",
+        "pickup",
+        "--at",
+        now.isoformat(),
+        "--output",
+        str(state_path),
+        "--contract-id",
+    ]
+    assert main([*args, "1"]) == 1
+    assert "apply a route" in capsys.readouterr().err
+    assert read_trip(state_path) == trip
+    assert main([*args, "2"]) == 0
+    assert read_trip(state_path).active_shipments[0].contract.contract_id == 2

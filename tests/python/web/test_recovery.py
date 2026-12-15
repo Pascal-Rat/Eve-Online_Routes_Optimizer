@@ -56,7 +56,7 @@ def test_locked_pickups_enforce_cargo_and_validate_persisted_state(
     )
     planner = CourierPlanner(tiny_graph, EsiClient())
     plan = planner.solve(snapshot, constraints(now, CollateralMode.LOCKED))
-    state = planner.arm(plan, at=now)
+    state = planner.apply_plan(plan, at=now)
     assert len(state.active_shipments) == 2
     picked = state.pick_up(None, tiny_graph, 1, now)
     with pytest.raises(ValueError, match="cargo capacity"):
@@ -86,7 +86,7 @@ def test_progress_outlives_horizon_and_extension_preserves_commitments(
         snapshot,
         replace(constraints(now, CollateralMode.LOCKED), required_system_ids=frozenset({3})),
     )
-    state = planner.arm(plan, at=now)
+    state = planner.apply_plan(plan, at=now)
     later = now + timedelta(hours=2)
     picked = state.pick_up(None, tiny_graph, 1, later)
     with pytest.raises(ValueError, match="extend the horizon"):
@@ -148,20 +148,20 @@ def test_live_clock_filters_old_listings_and_revalidates_departure(
     assert app.plan.problem.constraints.snapshot_time == clock.value
 
 
-def test_replan_arming_rechecks_remaining_horizon(
+def test_applying_a_replan_rechecks_remaining_horizon(
     now: datetime,
     tiny_graph: UniverseGraph,
 ) -> None:
     planner = CourierPlanner(tiny_graph, EsiClient())
     snapshot = make_snapshot(now, make_contract(now, 1, 101, 102))
     plan = planner.solve(snapshot, constraints(now, CollateralMode.LOCKED))
-    state = planner.arm(plan, at=now)
+    state = planner.apply_plan(plan, at=now)
     plan = planner.replan(snapshot, state)
     with pytest.raises(ValueError, match="departure revalidation failed"):
-        planner.arm(plan, at=state.session_deadline - timedelta(seconds=1), previous=state)
-    armed = planner.arm(plan, at=now + timedelta(microseconds=123), previous=state)
-    assert armed.session_deadline == state.session_deadline
-    assert armed.active_shipments == state.active_shipments
+        planner.apply_plan(plan, at=state.session_deadline - timedelta(seconds=1), previous=state)
+    applied = planner.apply_plan(plan, at=now + timedelta(microseconds=123), previous=state)
+    assert applied.session_deadline == state.session_deadline
+    assert applied.active_shipments == state.active_shipments
 
 
 def test_web_rank_is_strict_json_and_scan_invalidates_saved_plan(
@@ -224,7 +224,7 @@ def test_departure_revalidation_keeps_absolute_shipment_deadlines(
     planner = CourierPlanner(tiny_graph, EsiClient())
     snapshot = make_snapshot(now, make_contract(now, 1, 101, 102))
     plan = planner.solve(snapshot, constraints(now, CollateralMode.LOCKED))
-    state = planner.arm(plan, at=now)
+    state = planner.apply_plan(plan, at=now)
     state = replace(
         state,
         active_shipments=(
@@ -234,7 +234,7 @@ def test_departure_revalidation_keeps_absolute_shipment_deadlines(
     plan = planner.replan(snapshot, state)
     assert plan.result.certificate.feasibility_verified
     with pytest.raises(ValueError, match="departure revalidation failed"):
-        planner.arm(plan, at=now + timedelta(seconds=31), previous=state)
+        planner.apply_plan(plan, at=now + timedelta(seconds=31), previous=state)
 
 
 def test_cli_live_departure_and_embedded_accepted_pickup(

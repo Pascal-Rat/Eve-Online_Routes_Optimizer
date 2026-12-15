@@ -11,7 +11,7 @@ from eve_courier_optimizer.optimization.native_route_solver import NativeRouteSo
 def main() -> None:
     metadata = report.metadata(__file__)
     graph, problem = prepare_case("clustered_rolling")
-    engine = NativeRouteSolver.from_problem(problem, graph)
+    engine = NativeRouteSolver(problem, graph)
     route = engine.build_initial_route()
     if "eve_courier_optimizer._bounds" in sys.modules:
         raise AssertionError("benchmark setup or route construction loaded OR-Tools early")
@@ -26,7 +26,7 @@ def main() -> None:
     finished = perf_counter()
     if metadata["ortools"] != _bounds.version:
         raise AssertionError("the loaded OR-Tools version differs from the build")
-    if result.status_name != "OPTIMAL" or result.upper_bound_units != 26_607:
+    if result.status != "OPTIMAL" or result.upper_bound_units != 26_607:
         raise AssertionError("the trip flow model lost its expected reward ceiling")
     if {"ortools", "numpy", "pandas"}.intersection(sys.modules):
         raise AssertionError("the production planner imported an oracle dependency")

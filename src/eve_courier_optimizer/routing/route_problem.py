@@ -14,12 +14,14 @@ from eve_courier_optimizer.domain import (
     ProblemScope,
     RoutableContract,
     ShipmentLoad,
+    SolveResult,
 )
 from eve_courier_optimizer.routing.candidates import (
     SingleContractScore,
     rank_by_reward_rate,
     select_candidates,
 )
+from eve_courier_optimizer.routing.problem_fingerprint import canonical_problem_sha256
 from eve_courier_optimizer.routing.universe import UniverseGraph
 
 
@@ -35,6 +37,21 @@ class RouteProblem:
     active_shipments: tuple[ActiveShipment, ...] = ()
 
     initial_load: ShipmentLoad = field(init=False, repr=False)
+
+    _fingerprint: str | None = field(default=None, init=False, repr=False, compare=False)
+
+    @property
+    def fingerprint(self) -> str:
+        # Computing the matrix digest is expensive. Only solved problems need it.
+        if self._fingerprint is None:
+            digest = canonical_problem_sha256(self)
+            object.__setattr__(self, "_fingerprint", digest)
+            return digest
+        return self._fingerprint
+
+    def require_result(self, result: SolveResult) -> None:
+        if result.certificate.problem_sha256 != self.fingerprint:
+            raise ValueError("solver result belongs to a different route problem")
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "initial_load", ShipmentLoad.from_shipments(self.active_shipments))
