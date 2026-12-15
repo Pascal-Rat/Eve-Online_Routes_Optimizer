@@ -51,6 +51,11 @@ def prepare_case(name: str, *, seed: int = 17) -> tuple[UniverseGraph, RouteProb
         elif name.endswith("rolling"):
             constraints = replace(constraints, collateral_mode=CollateralMode.ROLLING)
         return graph, RouteProblem.from_snapshot(snapshot, graph, constraints)
+    return prepare_synthetic(name, seed=seed, listings=40 if name == "corridor_capacity" else 48)
+
+
+def prepare_synthetic(name: str, *, seed: int, listings: int) -> tuple[UniverseGraph, RouteProblem]:
+    """Grow a market by appending listings, preserving every earlier draw."""
     now = datetime(2026, 8, 6, tzinfo=UTC)
     corridor = name == "corridor_capacity"
     count = 9 if corridor else 25
@@ -71,7 +76,7 @@ def prepare_case(name: str, *, seed: int = 17) -> tuple[UniverseGraph, RouteProb
     )
     rng = random.Random(seed)
     contracts: list[PublicCourierContract] = []
-    for i in range(40 if corridor else 48):
+    for i in range(listings):
         origin, dest = (1, 9) if corridor else rng.sample((1, 3, 5, 11, 13, 15, 21, 23, 25), 2)
         contracts.append(
             PublicCourierContract(

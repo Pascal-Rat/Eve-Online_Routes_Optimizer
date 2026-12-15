@@ -34,7 +34,9 @@ DEVELOPMENT_CASES = (
 )
 
 
-def prepare_generated_case(seed: int) -> tuple[str, UniverseGraph, RouteProblem]:
+def prepare_generated_case(
+    seed: int, *, swap_collateral: bool = False
+) -> tuple[str, UniverseGraph, RouteProblem]:
     rng = random.Random(seed)
     index = seed - HOLDOUT_SEEDS[0]
     family = FAMILIES[index % len(FAMILIES)]
@@ -90,6 +92,10 @@ def prepare_generated_case(seed: int) -> tuple[str, UniverseGraph, RouteProblem]
     rng.shuffle(items)
     terminal_kind = (index // 4) % 3
     mode = CollateralMode.ROLLING if (index // 4 + index) % 2 else CollateralMode.LOCKED
+    # Matched trials change the acceptance rule while keeping the same wallet.
+    wallet = 150 if mode is CollateralMode.ROLLING else 300
+    if swap_collateral:
+        mode = CollateralMode.LOCKED if mode is CollateralMode.ROLLING else CollateralMode.ROLLING
     start = rng.choice(labels)
     terminal = rng.choice([s for s in labels if s != start]) if terminal_kind == 1 else None
     active: tuple[ActiveShipment, ...] = ()
@@ -115,7 +121,7 @@ def prepare_generated_case(seed: int) -> tuple[str, UniverseGraph, RouteProblem]
     constraints = PlanningConstraints(
         start_system_id=start,
         cargo_capacity_units=100,
-        collateral_budget_units=150 if mode is CollateralMode.ROLLING else 300,
+        collateral_budget_units=wallet,
         horizon_seconds=rng.choice((180, 240, 300)),
         snapshot_time=now,
         collateral_mode=mode,

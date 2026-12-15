@@ -8,6 +8,7 @@ from pathlib import Path
 
 import eve_courier_optimizer
 from eve_courier_optimizer import _native
+from eve_courier_optimizer.domain import SolveResult
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
@@ -38,6 +39,12 @@ def measure_solve(
     graph: UniverseGraph, problem: RouteProblem, config: SolverConfig
 ) -> dict[str, object]:
     result = RouteOptimizer(problem, graph, config=config).solve()
+    return result_fields(problem, config, result)
+
+
+def result_fields(
+    problem: RouteProblem, config: SolverConfig, result: SolveResult
+) -> dict[str, object]:
     c = result.certificate
     return dict(
         config=asdict(config),

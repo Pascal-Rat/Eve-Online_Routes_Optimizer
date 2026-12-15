@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EVE courier optimizer · Stress report</title>
+<style>
+:root { color-scheme: dark; --bg:#0b1521; --panel:#111f2f; --line:#2b4051; --sub:#afc2d2;
+  --optimal:#45dabc; --open:#f7b755; --impossible:#7fa1c8; --unknown:#b69bfb; --failure:#ff8381 }
+* { box-sizing:border-box }
+body { margin:0 auto; padding:32px 4vw; max-width:1420px; background:var(--bg); color:#eef6ff;
+  font:15px/1.5 system-ui,sans-serif; font-variant-numeric:tabular-nums }
+h1,h2,p { margin:0 } h1 { font-size:clamp(25px,4vw,36px); letter-spacing:-.03em }
+h2 { font-size:19px } p,small,label,th { color:var(--sub) }
+header small { color:var(--optimal); font-weight:700; letter-spacing:.14em }
+section,details { border-top:1px solid var(--line); margin-top:24px; padding-top:18px }
+.flex,.filters,.legend { display:flex; flex-wrap:wrap; gap:12px; align-items:center }
+.flex { justify-content:space-between } .filters { margin-top:16px; align-items:end }
+label { display:grid; gap:4px; font-size:13px }
+button,select,input { font:inherit; border:1px solid #425d73; color:inherit; background:#142637;
+  padding:8px 10px; border-radius:5px; max-width:100% }
+select,input { color:#fff; font-size:14px; min-height:40px }
+button,select,summary { cursor:pointer } button:hover,button:focus { border-color:var(--optimal) }
+button:disabled { opacity:.4; cursor:default } #search { min-width:190px }
+.cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:8px; margin:18px 0 }
+.cards div { background:var(--panel); border:1px solid var(--line); padding:12px 15px; border-radius:6px }
+strong { font-size:24px; display:block } .legend { margin:12px 0; font-size:13px }
+.legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:6px }
+.scroll { overflow:auto } table { width:100%; border-collapse:collapse; white-space:nowrap; font-size:14px }
+th { font-weight:500; font-size:13px } td,th { text-align:right; padding:9px 10px; border-bottom:1px solid var(--line) }
+td:first-child, th:first-child { text-align:left; padding-left:0 }
+tbody tr:hover { background:#18293a } .bar { width:37%; min-width:130px }
+.track { display:flex; height:13px; overflow:hidden; background:var(--line); border-radius:3px }
+code { font:13px ui-monospace,monospace } .id { max-width:340px; white-space:normal; overflow-wrap:anywhere }
+p { font-size:14px; max-width:94ch; margin-top:7px } .pager { margin-top:14px }
+@media(max-width:580px){ body { padding:18px 14px } .cards { grid-template-columns:repeat(2,1fr) }
+  .filters label { flex:1 1 43%; grid-template-columns:minmax(0,1fr); min-width:0 }
+  select,#search { width:100%; min-width:0 } .id { min-width:172px } td,th { padding:8px 6px } }
+</style>
+<header>
+  <small>EVE ONLINE &nbsp; / &nbsp; COURIER OPTIMIZER</small>
+  <h1>Where the solver reaches its limits</h1>
+  <p id="scope"></p>
+</header>
+<form id="filters" class="filters">
+  <label>Run<select id="run"><option value="latest">Latest per case</option><option value="first">First sweep</option></select></label>
+  <label>Source<select id="source"><option value="">All sources</option></select></label>
+  <label>Collateral<select id="mode"><option value="">Both rules</option><option value="locked">Up front</option><option value="rolling">At pickup</option></select></label>
+  <label>Finish<select id="finish"><option value="">All finishes</option><option value="loop">Return</option><option value="open">Open</option><option value="fixed">Fixed</option></select></label>
+  <label>Outcome<select id="status"><option value="">All outcomes</option></select></label>
+  <label>Case ID or keywords<input id="search" type="search" placeholder="Jita dst 120 activity" autocomplete="off"></label>
+  <button type="reset">Reset</button>
+</form>
+<div id="cards" class="cards" aria-live="polite"></div>
+<section>
+  <div class="flex">
+    <h2>Proof coverage</h2>
+    <label>Group by<select id="group">
+      <option value="suite">Source</option><option value="mode">Collateral</option>
+      <option value="finish">Finish</option><option value="size">Eligible contracts</option>
+      <option value="horizon">Flight budget</option><option value="seconds">Solver budget</option>
+      <option value="ship">Ship profile</option><option value="hub">Start hub</option>
+      <option value="bands">Security</option><option value="avoid">Avoidance</option>
+      <option value="solver_status">Solver result</option>
+    </select></label>
+  </div>
+  <div class="legend" id="legend"></div>
+  <div class="scroll"><table>
+    <thead><tr><th>Group</th><th>Cases</th><th class="bar">Share by outcome</th><th>Optimal</th>
+      <th>Open</th><th>Infeasible</th><th>Unknown</th><th>Errors</th><th>p95 solve</th></tr></thead>
+    <tbody id="summary"></tbody>
+  </table></div>
+  <p>Each row counts a case once. Latest uses its last attempt, including any longer retry. A proven infeasible case has no valid route. An open proof has a verified route and room below the ceiling.</p>
+</section>
+<section>
+  <div class="flex">
+    <h2>Case explorer</h2>
+    <label>Order by<select id="order">
+      <option value="gap">Largest gap</option><option value="loss">Largest reward drop (%)</option><option value="solve_seconds">Slowest solve</option>
+      <option value="eligible">Most contracts</option><option value="case">Case ID</option>
+    </select></label>
+  </div>
+  <p id="changes"></p>
+  <p>Gap shows how much more the ceiling allows relative to the verified reward. It does not measure money actually missed. Change compares the latest reward with the first. Market rewards use ISK. Simulations use points.</p>
+  <div class="scroll"><table>
+    <thead><tr><th>Case ID</th><th>Outcome</th><th>Eligible</th><th>Selected</th><th>Reward</th><th>Change</th>
+      <th>Ceiling</th><th>Gap</th><th>Flight</th><th>Solve</th><th>Budget</th><th>Result detail</th></tr></thead>
+    <tbody id="cases"></tbody>
+  </table></div>
+  <div class="flex pager"><small id="range"></small><div class="flex">
+    <button id="prev">Previous</button><button id="next">Next</button>
+  </div></div>
+</section>
+<details><summary>How to read these results</summary>
+  <p>Optimal means the route earned the maximum reward for the eligible listings. The benchmark normally skips shortening an equally profitable flight. Solve time excludes market preparation, the final replay check and the independent small-case model.</p>
+  <p>The archived and newly captured markets have different observation times and map builds. Activity uses an ESI ship-kill threshold. Gates uses recorded gate incidents. Neither predicts future safety. Off preserves the selected security bands.</p>
+  <p>Try “Jita dst 120 activity” in the search box for two-hour deep space transport trips. The alternate suite switches the collateral rule for the same generated map, wallet and jobs. Scale tests append jobs to a fixed market. Small cases deliberately include conflicting obligations. Avoid comparing percentages across unrelated case mixes.</p>
+</details>
+<script id="data" type="application/json">__ROWS__</script>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const runs = JSON.parse(byId("data").textContent);
+for (const {first, last} of runs) {
+  if (last && last.verified && first.verified) {
+    last.delta = last.reward - first.reward;
+    if (first.reward > 0) last.loss = -last.delta / first.reward;
+  }
+}
+const sources = {snapshot:"Captured ESI", empire:"Archived Empire", generated:"Generated maps",
+  alternate:"Alternate collateral", scale:"Market size", small:"Small oracle"};
+const outcomes = {optimal:"Optimal", open:"Open proof", impossible:"Infeasible", unknown:"Unknown", failure:"Error"};
+const statuses = {proven_optimal:"optimal", feasible_not_proven:"open", proven_infeasible:"impossible", unknown:"unknown"};
+const fmt = n => n == null ? "—" : n.toLocaleString("en-US", {maximumFractionDigits:2});
+const time = t => t == null ? "—" : t < 1 ? fmt(t * 1000)+" ms" : fmt(t)+" s";
+const outcome = r => statuses[r.status] || "failure";
+const pageSize = 25;
+let page = 0;
+function add(parent, tag, text) {
+  const element = document.createElement(tag);
+  if (text != null) element.textContent = text;
+  parent.append(element);
+  return element;
+}
+function p95(rows) {
+  const values = rows.map(r => r.solve_seconds).filter(Number.isFinite).sort((a,b) => a-b);
+  return time(values[Math.ceil(values.length*.95)-1]);
+}
+function groupName(r, field) {
+  const value = r[field];
+  const parts = r.case.split("-");
+  const market = r.suite === "snapshot" || r.suite === "empire";
+  switch (field) {
+    case "suite": return sources[value] || value;
+    case "mode": return ({locked:"Up front", rolling:"At pickup"})[value] || "—";
+    case "size": return r.eligible == null ? "—" : r.eligible === 0 ? "0" : r.eligible <= 10 ? "1–10" :
+      r.eligible <= 28 ? "11–28" : r.eligible <= 64 ? "29–64" : r.eligible <= 128 ? "65–128" :
+      r.eligible <= 256 ? "129–256" : r.eligible <= 1024 ? "257–1024" : "1025+";
+    case "ship": return market ? parts[2].toUpperCase() : "Synthetic";
+    case "hub": return market ? parts[1] : "Synthetic";
+    case "bands": return market ? parts[6] : "Synthetic";
+    case "avoid": return market ? parts[7] : "Synthetic";
+    case "seconds": return time(value);
+    case "horizon": return value && value % 60 === 0 ? fmt(value/60)+" min" : time(value);
+    default: return value ?? "—";
+  }
+}
+function drawSummary(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    const key = groupName(row,byId("group").value);
+    if (!groups.has(key)) groups.set(key,[]);
+    groups.get(key).push(row);
+  }
+  const table = byId("summary");
+  table.replaceChildren();
+  for (const [label, items] of [...groups].sort(([a],[b]) => a.localeCompare(b,"en",{numeric:true}))) {
+    const tr = add(table,"tr");
+    add(tr,"td",label);
+    add(tr,"td",fmt(items.length));
+    const track = add(add(tr,"td"),"div");
+    track.className = "track";
+    for (const [key,name] of Object.entries(outcomes)) {
+      const count = items.filter(r => outcome(r) === key).length;
+      const share = count / items.length * 100;
+      const bar = add(track,"i");
+      bar.style.width = share+"%";
+      bar.style.background = "var(--"+key+")";
+      bar.title = name+" "+fmt(share)+"%";
+      add(tr,"td",fmt(count));
+    }
+    add(tr,"td",p95(items));
+  }
+}
+function drawCases(rows) {
+  const paired = rows.filter(r => r.delta != null);
+  const changed = test => fmt(paired.filter(test).length);
+  byId("changes").textContent = paired.length ?
+    "Compared with the first sweep, "+changed(r => r.delta > 0)+" routes earned more, "+
+    changed(r => r.delta === 0)+" earned the same and "+changed(r => r.delta < 0)+" earned less." : "";
+  const order = byId("order").value;
+  rows.sort((a,b) => order === "case" ? a.case.localeCompare(b.case) : (b[order] ?? -Infinity) - (a[order] ?? -Infinity));
+  const table = byId("cases");
+  table.replaceChildren();
+  const start = page * pageSize, end = Math.min(start+pageSize,rows.length);
+  for (const r of rows.slice(start,end)) {
+    const tr = add(table,"tr");
+    const id = add(tr,"td");
+    id.className = "id";
+    add(id,"code",r.case);
+    const status = outcome(r);
+    add(tr,"td",outcomes[status]).style.color = "var(--"+status+")";
+    const reward = value => value == null ? "—" : r.units === "0.01 ISK" ? fmt(value/100)+" ISK" : fmt(value);
+    const gap = r.gap == null || (!r.reward && r.bound) ? "—" : fmt(r.gap*100)+"%";
+    for (const value of [fmt(r.eligible),fmt(r.selected),reward(r.reward),
+          (r.delta > 0 ? "+" : "")+reward(r.delta),reward(r.bound),gap,
+          r.verified ? time(r.finish_seconds) : "—",time(r.solve_seconds),time(r.seconds),r.error || r.solver_status]) {
+      add(tr,"td",value);
+    }
+  }
+  byId("range").textContent = rows.length ? (start+1)+"–"+end+" of "+fmt(rows.length) : "No matching cases";
+  byId("prev").disabled = page === 0;
+  byId("next").disabled = end >= rows.length;
+}
+function render() {
+  const terms = byId("search").value.trim().toLowerCase().split(/\s+/);
+  const rows = runs.map(pair => byId("run").value === "first" ? pair.first : pair.last || pair.first)
+    .filter(r => (!byId("source").value || byId("source").value === r.suite)
+      && (!byId("status").value || byId("status").value === outcome(r))
+      && (!byId("mode").value || byId("mode").value === r.mode)
+      && (!byId("finish").value || byId("finish").value === r.finish)
+      && terms.every(term => r.case.toLowerCase().includes(term)));
+  const count = condition => fmt(rows.filter(condition).length);
+  byId("cards").replaceChildren();
+  for (const [label,value] of [
+    ["Cases",fmt(rows.length)], ["Verified routes",count(r => r.verified)],
+    ["Optimal rewards",count(r => outcome(r)==="optimal")],["Open proofs",count(r => outcome(r)==="open")],
+    ["Oracle checked",count(r => r.reference_status==="checked")],["p95 solve",p95(rows)]]) {
+    const card = add(byId("cards"),"div");
+    add(card,"small",label);
+    add(card,"strong",value);
+  }
+  drawSummary(rows);
+  drawCases(rows);
+}
+for (const [key,label] of Object.entries(sources)) {
+  if (runs.some(r => r.first.suite === key)) byId("source").add(new Option(label,key));
+}
+for (const [key,label] of Object.entries(outcomes)) {
+  byId("status").add(new Option(label,key));
+  const span = add(byId("legend"),"span");
+  add(span,"i").style.background = "var(--"+key+")";
+  add(span,"span",label);
+}
+const dates = new Set(runs.filter(r => r.first.units === "0.01 ISK" && r.first.observed).map(r => r.first.observed.slice(0,10)));
+byId("scope").textContent = [fmt(runs.length)+" distinct cases",fmt(runs.filter(r => r.last).length)+" retried",
+  ...[...dates].sort().map(date => "Market "+date)].join("  ·  ");
+document.addEventListener("input",() => { page=0; render(); });
+byId("filters").onsubmit = event => event.preventDefault();
+byId("filters").onreset = () => { page=0; setTimeout(render,0); };
+byId("prev").onclick = () => { page--; render(); };
+byId("next").onclick = () => { page++; render(); };
+render();
+</script>
+</html>

@@ -49,6 +49,37 @@ static analysis and tests under AddressSanitizer and UndefinedBehaviorSanitizer.
 | Synthetic | 250M ISK | 165M ISK |
 | [Empire](../benchmarks/empire_fixture_manifest.json), one hour | 58,000,000 ISK | 25,651,527 ISK |
 
+## Stress the whole engine
+
+Use the development install above. The first command makes a fresh, public Empire scan.
+Omit it and both `--snapshot` arguments for a completely offline run.
+
+```bash
+python -m benchmarks.capture_empire --output benchmarks/results/market.json
+python -m benchmarks.run_torture --snapshot benchmarks/results/market.json --time-limit 0.5 --output benchmarks/results/first.jsonl
+python -m benchmarks.run_torture --snapshot benchmarks/results/market.json --retry benchmarks/results/first.jsonl --time-limit 5 --output benchmarks/results/retry.jsonl
+python -m benchmarks.torture_report benchmarks/results/{first,retry}.jsonl --output benchmarks/results/report.html
+```
+
+Open the HTML locally. Supply existing results in order and omit the retry file if nothing was open.
+Each output needs a new filename. Filter with `--suite` or reproduce one input with `--case generated-9328`.
+Keep the same snapshot and SDE for retries. Each run also records the solver source and input hashes.
+
+| Suite | Coverage |
+| --- | --- |
+| small | 2,304 combinations of trip end, commitments, waypoint, pickup expiry, service, hold, parcel limit, wallet, collateral rule and duration. Independent CP-SAT checks. |
+| generated, alternate | 72 pairs of maps with only the collateral rule changed. |
+| scale | Four markets grown from 8 to 1,025 listings, including the cache, visit-mask and packing limits. |
+| empire, snapshot | Archive or supplied scan. Jita and Amarr, three ship profiles, three trip ends, 30–120 minutes, both collateral modes, high or high+low and each available avoidance policy. |
+
+Activity avoids systems with at least ten ship kills. Gates uses recorded gate incidents.
+Both exempt the required start and finish. Ship profiles are illustrative. No candidate cap applies.
+
+Solver budgets are soft and exclude preparation and independent checks. The worker watchdog
+allows 30 extra seconds. A timeout can leave a valid route with an open proof. The gap is an upper
+limit on possible improvement. A crash, failed validation or unfinished independent check exits
+nonzero after saving the other rows.
+
 ## See where solve time goes
 
 ```bash

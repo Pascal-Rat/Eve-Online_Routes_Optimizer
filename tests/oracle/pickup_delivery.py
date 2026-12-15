@@ -377,5 +377,8 @@ def optimal_reward(problem: RouteProblem, *, seconds: float | None = None) -> in
     status = solver.solve(reference.model)
     if status == cp_model.INFEASIBLE:
         return None
-    assert status == cp_model.OPTIMAL, status
+    if status in {cp_model.UNKNOWN, cp_model.FEASIBLE}:
+        raise TimeoutError("independent model did not finish its proof")
+    if status != cp_model.OPTIMAL:
+        raise RuntimeError(f"independent model failed with {status}")
     return solver.value(reference.total_reward_units)
