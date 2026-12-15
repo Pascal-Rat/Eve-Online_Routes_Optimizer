@@ -31,9 +31,11 @@ class TaskSet {
     int nextSetBit(int start) const;
 
     template <class Visit> void forEach(Visit visit) const {
-        for (int i = 0; i < int(words.size()); ++i)
-            for (auto bits = words[i]; bits; bits &= bits - 1)
+        for (int i = 0; i < int(words.size()); ++i) {
+            for (auto bits = words[i]; bits; bits &= bits - 1) {
                 visit(64 * i + std::countr_zero(bits));
+            }
+        }
     }
 
     int count() const { return size; }

@@ -82,10 +82,35 @@ class VerifiedRoute:
             raise ValueError("verified incumbent belongs to a different route problem")
 
 
+@dataclass(frozen=True, slots=True)
+class _Manifest:
+    optional: dict[int, RoutableContract]
+    active: dict[int, ActiveShipment]
+    selected: set[int]
+
+    def resolve(self, action: PlannedAction, violations: list[str]) -> RoutableContract | None:
+        contract_id = action.contract_id
+        shipment = self.active.get(contract_id)
+        if shipment is not None:
+            if action.action is ActionKind.PICKUP and shipment.picked:
+                violations.append(f"active shipment {contract_id} cannot be picked up again")
+                return None
+            return shipment.contract
+
+        contract = self.optional.get(contract_id)
+        if contract is None:
+            violations.append(f"action references unknown contract {contract_id}")
+        elif contract_id not in self.selected:
+            violations.append(f"action references unselected contract {contract_id}")
+        return contract
+
+
 @dataclass(slots=True)
 class _SimulationState:
     """Values that change while the verifier replays a proposed route."""
 
+    graph: UniverseGraph
+    constraints: PlanningConstraints
     current_system_id: int
     elapsed_seconds: int
     cargo_load_units: int
@@ -100,46 +125,64 @@ class _SimulationState:
     violations: list[str]
     action_sequence: int = 0
 
+    def travel_to(
+        self, system_id: int, kind: TravelLegKind, contract_id: int | None = None
+    ) -> TravelLeg | None:
+        path = self.graph.shortest_path(
+            self.current_system_id, system_id, self.constraints.security
+        )
+        if path is None:
+            return None
+
+        travel = self.constraints.travel
+        arrival = self.elapsed_seconds + (len(path) - 1) * travel.seconds_per_jump
+        # Only pickups and deliveries require docking time.
+        service = travel.service_seconds if contract_id is not None else 0
+        leg = TravelLeg(
+            sequence=len(self.travel_legs) + 1,
+            kind=kind,
+            from_system_id=self.current_system_id,
+            to_system_id=system_id,
+            arrival_seconds=arrival,
+            completion_seconds=arrival + service,
+            jump_path=path,
+            contract_id=contract_id,
+        )
+        self.travel_legs.append(leg)
+        self.visited_system_ids.update(path)
+        self.elapsed_seconds = leg.completion_seconds
+        self.current_system_id = system_id
+        return leg
+
 
 def _initial_simulation_state(
-    problem: RouteProblem,
-    optional_contract_by_id: dict[int, RoutableContract],
-    active_shipment_by_id: dict[int, ActiveShipment],
-    selected_contract_ids: set[int],
+    graph: UniverseGraph, constraints: PlanningConstraints, manifest: _Manifest
 ) -> _SimulationState:
-    """Create the route state at the planning snapshot.
-
-    Active shipments already hold collateral. Shipments marked as picked also start in cargo.
-    In locked-collateral mode, every selected optional contract reserves collateral immediately;
-    rolling mode reserves it only when the route reaches the pickup.
-    """
-
-    constraints = problem.constraints
+    # Active shipments already hold collateral. Locked mode also reserves every
+    # selected listing at the snapshot. Rolling mode waits for pickup.
     cargo_load_units = sum(
-        shipment.contract.volume_units
-        for shipment in active_shipment_by_id.values()
-        if shipment.picked
+        shipment.contract.volume_units for shipment in manifest.active.values() if shipment.picked
     )
     locked_collateral_units = sum(
-        shipment.contract.collateral_units for shipment in active_shipment_by_id.values()
+        shipment.contract.collateral_units for shipment in manifest.active.values()
     )
     if constraints.collateral_mode is CollateralMode.LOCKED:
         locked_collateral_units += sum(
-            optional_contract_by_id[contract_id].collateral_units
-            for contract_id in selected_contract_ids
-            if contract_id in optional_contract_by_id
+            manifest.optional[contract_id].collateral_units
+            for contract_id in manifest.selected
+            if contract_id in manifest.optional
         )
 
     return _SimulationState(
+        graph=graph,
+        constraints=constraints,
         current_system_id=constraints.start_system_id,
         elapsed_seconds=0,
         cargo_load_units=cargo_load_units,
         locked_collateral_units=locked_collateral_units,
         earned_reward_units=0,
         picked_contract_ids={
-            contract_id
-            for contract_id, shipment in active_shipment_by_id.items()
-            if shipment.picked
+            contract_id for contract_id, shipment in manifest.active.items() if shipment.picked
         },
         delivered_contract_ids=set(),
         pickup_time_by_contract_id={},
@@ -152,8 +195,8 @@ def _initial_simulation_state(
 
 def _record_initial_limit_violations(
     state: _SimulationState,
-    constraints: PlanningConstraints,
 ) -> None:
+    constraints = state.constraints
     if state.cargo_load_units > constraints.cargo_capacity_units:
         state.violations.append("initial cargo exceeds capacity")
     if state.locked_collateral_units > constraints.collateral_budget_units:
@@ -167,82 +210,25 @@ def _record_initial_limit_violations(
 
 
 def _visit_waypoint(
-    waypoint: PlannedWaypoint,
-    visit_sequence: int,
-    state: _SimulationState,
-    constraints: PlanningConstraints,
-    graph: UniverseGraph,
+    waypoint: PlannedWaypoint, visit_sequence: int, state: _SimulationState
 ) -> bool:
-    """Travel to a required system; return ``False`` when no permitted path exists."""
-
-    jump_path = graph.shortest_path(
-        state.current_system_id,
-        waypoint.system_id,
-        constraints.security,
-    )
-    if jump_path is None:
+    leg = state.travel_to(waypoint.system_id, TravelLegKind.WAYPOINT)
+    if leg is None:
         state.violations.append(f"no permitted route to waypoint {visit_sequence}")
         return False
-
-    arrival_seconds = (
-        state.elapsed_seconds + (len(jump_path) - 1) * constraints.travel.seconds_per_jump
-    )
-    if arrival_seconds > constraints.horizon_seconds:
+    if leg.arrival_seconds > state.constraints.horizon_seconds:
         state.violations.append(f"planning horizon exceeded at waypoint {visit_sequence}")
-    state.travel_legs.append(
-        TravelLeg(
-            sequence=len(state.travel_legs) + 1,
-            kind=TravelLegKind.WAYPOINT,
-            from_system_id=state.current_system_id,
-            to_system_id=waypoint.system_id,
-            arrival_seconds=arrival_seconds,
-            completion_seconds=arrival_seconds,
-            jump_path=jump_path,
-        )
-    )
-    state.visited_system_ids.update(jump_path)
-    state.elapsed_seconds = arrival_seconds
-    state.current_system_id = waypoint.system_id
     return True
 
 
-def _resolve_planned_contract(
-    planned_action: PlannedAction,
-    state: _SimulationState,
-    optional_contract_by_id: dict[int, RoutableContract],
-    active_shipment_by_id: dict[int, ActiveShipment],
-    selected_contract_ids: set[int],
-) -> tuple[RoutableContract | None, ActiveShipment | None]:
-    """Find the action's contract and record selection/state errors."""
-
-    contract_id = planned_action.contract_id
-    optional_contract = optional_contract_by_id.get(contract_id)
-    active_shipment = active_shipment_by_id.get(contract_id)
-    if optional_contract is None and active_shipment is None:
-        state.violations.append(f"action references unknown contract {contract_id}")
-        return None, None
-
-    if active_shipment is not None:
-        if planned_action.action is ActionKind.PICKUP and active_shipment.picked:
-            state.violations.append(f"active shipment {contract_id} cannot be picked up again")
-            return None, active_shipment
-        return active_shipment.contract, active_shipment
-
-    assert optional_contract is not None
-    if contract_id not in selected_contract_ids:
-        state.violations.append(f"action references unselected contract {contract_id}")
-    return optional_contract, None
-
-
 def _apply_pickup(
-    planned_action: PlannedAction,
     contract: RoutableContract,
     active_shipment: ActiveShipment | None,
     arrival_seconds: int,
     state: _SimulationState,
-    constraints: PlanningConstraints,
 ) -> None:
-    contract_id = planned_action.contract_id
+    constraints = state.constraints
+    contract_id = contract.contract_id
     if contract_id in state.picked_contract_ids:
         state.violations.append(f"contract {contract_id} picked up more than once")
     if contract_id in state.delivered_contract_ids:
@@ -260,14 +246,13 @@ def _apply_pickup(
 
 
 def _apply_delivery(
-    planned_action: PlannedAction,
     contract: RoutableContract,
     active_shipment: ActiveShipment | None,
     completion_seconds: int,
     state: _SimulationState,
-    constraints: PlanningConstraints,
 ) -> None:
-    contract_id = planned_action.contract_id
+    constraints = state.constraints
+    contract_id = contract.contract_id
     if contract_id not in state.picked_contract_ids:
         state.violations.append(f"contract {contract_id} delivered before pickup")
     if contract_id in state.delivered_contract_ids:
@@ -299,9 +284,8 @@ def _apply_delivery(
 
 def _record_action_limit_violations(
     state: _SimulationState,
-    constraints: PlanningConstraints,
-    completion_seconds: int,
 ) -> None:
+    constraints = state.constraints
     action_sequence = state.action_sequence
     if not 0 <= state.cargo_load_units <= constraints.cargo_capacity_units:
         state.violations.append(f"cargo capacity violated after action {action_sequence}")
@@ -315,160 +299,88 @@ def _record_action_limit_violations(
         state.violations.append(
             f"simultaneous-contract limit violated after action {action_sequence}"
         )
-    if completion_seconds > constraints.horizon_seconds:
+    if state.elapsed_seconds > constraints.horizon_seconds:
         state.violations.append(f"planning horizon exceeded at action {action_sequence}")
 
 
 def _execute_contract_action(
-    planned_action: PlannedAction,
-    state: _SimulationState,
-    constraints: PlanningConstraints,
-    graph: UniverseGraph,
-    optional_contract_by_id: dict[int, RoutableContract],
-    active_shipment_by_id: dict[int, ActiveShipment],
-    selected_contract_ids: set[int],
+    action: PlannedAction, state: _SimulationState, manifest: _Manifest
 ) -> bool:
-    """Replay one pickup or delivery; return ``False`` when travel is impossible."""
-
+    """Collect semantic errors and stop only if a leg cannot be travelled."""
     state.action_sequence += 1
-    contract, active_shipment = _resolve_planned_contract(
-        planned_action,
-        state,
-        optional_contract_by_id,
-        active_shipment_by_id,
-        selected_contract_ids,
-    )
+    contract = manifest.resolve(action, state.violations)
     if contract is None:
         return True
 
-    is_pickup = planned_action.action is ActionKind.PICKUP
-    target_system_id = contract.origin_system_id if is_pickup else contract.destination_system_id
-    target_location_id = (
-        contract.origin_location_id if is_pickup else contract.destination_location_id
+    pickup = action.action is ActionKind.PICKUP
+    leg = state.travel_to(
+        contract.origin_system_id if pickup else contract.destination_system_id,
+        TravelLegKind.PICKUP if pickup else TravelLegKind.DELIVERY,
+        contract.contract_id,
     )
-    jump_path = graph.shortest_path(
-        state.current_system_id,
-        target_system_id,
-        constraints.security,
-    )
-    if jump_path is None:
+    if leg is None:
         state.violations.append(f"no permitted route to action {state.action_sequence}")
         return False
 
-    arrival_seconds = (
-        state.elapsed_seconds + (len(jump_path) - 1) * constraints.travel.seconds_per_jump
-    )
-    completion_seconds = arrival_seconds + constraints.travel.service_seconds
-
-    if is_pickup:
-        _apply_pickup(
-            planned_action,
-            contract,
-            active_shipment,
-            arrival_seconds,
-            state,
-            constraints,
-        )
+    shipment = manifest.active.get(contract.contract_id)
+    if pickup:
+        _apply_pickup(contract, shipment, leg.arrival_seconds, state)
     else:
-        _apply_delivery(
-            planned_action,
-            contract,
-            active_shipment,
-            completion_seconds,
-            state,
-            constraints,
-        )
-
-    _record_action_limit_violations(state, constraints, completion_seconds)
+        _apply_delivery(contract, shipment, leg.completion_seconds, state)
+    _record_action_limit_violations(state)
     state.steps.append(
         RouteStep(
             sequence=state.action_sequence,
-            action=planned_action.action,
-            contract_id=planned_action.contract_id,
-            system_id=target_system_id,
-            location_id=target_location_id,
-            arrival_seconds=arrival_seconds,
-            completion_seconds=completion_seconds,
+            action=action.action,
+            contract_id=contract.contract_id,
+            system_id=leg.to_system_id,
+            location_id=contract.origin_location_id if pickup else contract.destination_location_id,
+            arrival_seconds=leg.arrival_seconds,
+            completion_seconds=leg.completion_seconds,
             cargo_after_units=state.cargo_load_units,
             collateral_after_units=state.locked_collateral_units,
             cumulative_reward_units=state.earned_reward_units,
-            jump_path=jump_path,
+            jump_path=leg.jump_path,
         )
     )
-    state.travel_legs.append(
-        TravelLeg(
-            sequence=len(state.travel_legs) + 1,
-            kind=(TravelLegKind.PICKUP if is_pickup else TravelLegKind.DELIVERY),
-            from_system_id=state.current_system_id,
-            to_system_id=target_system_id,
-            arrival_seconds=arrival_seconds,
-            completion_seconds=completion_seconds,
-            jump_path=jump_path,
-            contract_id=planned_action.contract_id,
-        )
-    )
-    state.visited_system_ids.update(jump_path)
-    state.elapsed_seconds = completion_seconds
-    state.current_system_id = target_system_id
     return True
 
 
-def _travel_to_required_finish(
-    state: _SimulationState,
-    constraints: PlanningConstraints,
-    graph: UniverseGraph,
-) -> None:
-    terminal_system_id = constraints.terminal_system_id
-    if terminal_system_id is None:
+def _travel_to_required_finish(state: _SimulationState) -> None:
+    terminal = state.constraints.terminal_system_id
+    if terminal is None:
         return
-
-    jump_path = graph.shortest_path(
-        state.current_system_id,
-        terminal_system_id,
-        constraints.security,
-    )
-    if jump_path is None:
+    leg = state.travel_to(terminal, TravelLegKind.FINISH)
+    if leg is None:
         state.violations.append("no permitted route to required finish system")
-        return
-
-    arrival_seconds = (
-        state.elapsed_seconds + (len(jump_path) - 1) * constraints.travel.seconds_per_jump
-    )
-    if arrival_seconds > constraints.horizon_seconds:
+    elif leg.arrival_seconds > state.constraints.horizon_seconds:
         state.violations.append("planning horizon exceeded before required finish system")
-    state.travel_legs.append(
-        TravelLeg(
-            sequence=len(state.travel_legs) + 1,
-            kind=TravelLegKind.FINISH,
-            from_system_id=state.current_system_id,
-            to_system_id=terminal_system_id,
-            arrival_seconds=arrival_seconds,
-            completion_seconds=arrival_seconds,
-            jump_path=jump_path,
-        )
-    )
-    state.visited_system_ids.update(jump_path)
-    state.elapsed_seconds = arrival_seconds
-    state.current_system_id = terminal_system_id
 
 
-def _record_route_completion_violations(
-    state: _SimulationState,
-    constraints: PlanningConstraints,
-    selected_contract_ids: set[int],
-    active_contract_ids: set[int],
-) -> None:
+def _record_route_completion_violations(state: _SimulationState, manifest: _Manifest) -> None:
+    constraints = state.constraints
+    graph = state.graph
+    for leg in state.travel_legs:
+        path = leg.jump_path
+        if (
+            not path
+            or path[0] != leg.from_system_id
+            or path[-1] != leg.to_system_id
+            or any(not graph.system_allowed(system, constraints.security) for system in path)
+            or any(end not in graph.adjacency[start] for start, end in pairwise(path))
+        ):
+            state.violations.append("route contains a missing or prohibited gate")
     missing_required_system_ids = constraints.required_system_ids - state.visited_system_ids
     if missing_required_system_ids:
         state.violations.append(
             "route does not visit every required system: "
             + ", ".join(str(system_id) for system_id in sorted(missing_required_system_ids))
         )
-    if not selected_contract_ids.issubset(state.picked_contract_ids):
+    if not manifest.selected.issubset(state.picked_contract_ids):
         state.violations.append("not every selected contract was picked up exactly once")
-    if not selected_contract_ids.issubset(state.delivered_contract_ids):
+    if not manifest.selected.issubset(state.delivered_contract_ids):
         state.violations.append("not every selected contract was delivered")
-    if active_contract_ids - state.delivered_contract_ids:
+    if manifest.active.keys() - state.delivered_contract_ids:
         state.violations.append("not every active shipment was delivered")
     if state.cargo_load_units != 0:
         state.violations.append("route finishes with non-empty courier cargo")
@@ -484,65 +396,25 @@ def simulate_and_verify(
 ) -> SimulationResult:
     """Replay a proposed route and independently check every planning constraint."""
 
-    constraints = problem.constraints
-    optional_contract_by_id = {contract.contract_id: contract for contract in problem.contracts}
-    active_shipment_by_id = {
-        shipment.contract.contract_id: shipment for shipment in problem.active_shipments
-    }
-    selected_contract_id_set = set(selected_contract_ids)
-    state = _initial_simulation_state(
-        problem,
-        optional_contract_by_id,
-        active_shipment_by_id,
-        selected_contract_id_set,
+    manifest = _Manifest(
+        optional={contract.contract_id: contract for contract in problem.contracts},
+        active={shipment.contract.contract_id: shipment for shipment in problem.active_shipments},
+        selected=set(selected_contract_ids),
     )
-
-    if not selected_contract_id_set.issubset(optional_contract_by_id):
+    state = _initial_simulation_state(graph, problem.constraints, manifest)
+    if not manifest.selected.issubset(manifest.optional):
         state.violations.append("selected contract set contains an unknown optional contract")
-    _record_initial_limit_violations(state, constraints)
+    _record_initial_limit_violations(state)
 
-    # Replay the optimizer's route exactly as given. Stop only when a requested leg cannot be
-    # traveled; semantic errors are accumulated so one verification report can explain several
-    # problems at once.
-    for visit_sequence, planned_visit in enumerate(visits, start=1):
-        if isinstance(planned_visit, PlannedWaypoint):
-            can_continue = _visit_waypoint(
-                planned_visit,
-                visit_sequence,
-                state,
-                constraints,
-                graph,
-            )
-        else:
-            can_continue = _execute_contract_action(
-                planned_visit,
-                state,
-                constraints,
-                graph,
-                optional_contract_by_id,
-                active_shipment_by_id,
-                selected_contract_id_set,
-            )
-        if not can_continue:
+    for sequence, visit in enumerate(visits, start=1):
+        if isinstance(visit, PlannedWaypoint):
+            if not _visit_waypoint(visit, sequence, state):
+                break
+        elif not _execute_contract_action(visit, state, manifest):
             break
 
-    _travel_to_required_finish(state, constraints, graph)
-    for leg in state.travel_legs:
-        path = leg.jump_path
-        if (
-            not path
-            or path[0] != leg.from_system_id
-            or path[-1] != leg.to_system_id
-            or any(not graph.system_allowed(system, constraints.security) for system in path)
-            or any(b not in graph.adjacency[a] for a, b in pairwise(path))
-        ):
-            state.violations.append("route contains a missing or prohibited gate")
-    _record_route_completion_violations(
-        state,
-        constraints,
-        selected_contract_id_set,
-        set(active_shipment_by_id),
-    )
+    _travel_to_required_finish(state)
+    _record_route_completion_violations(state, manifest)
 
     return SimulationResult(
         problem=problem,

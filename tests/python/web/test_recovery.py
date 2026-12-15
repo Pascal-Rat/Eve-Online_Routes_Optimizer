@@ -138,14 +138,14 @@ def test_live_clock_filters_old_listings_and_revalidates_departure(
     contract = replace(make_contract(now, 1, 101, 102), date_expired=now + timedelta(minutes=1))
     seed_snapshot(app, make_snapshot(now, contract))
     app.solve(planning_payload())
-    assert app.plan is not None
-    assert app.plan.problem.constraints.snapshot_time == now
+    assert app.proposed_plan is not None
+    assert app.proposed_plan.problem.constraints.snapshot_time == now
     clock.value += timedelta(minutes=2)
     with pytest.raises(ValueError, match="listing has expired"):
         app.start_execution(proposal_input(app, {"confirm_locked_acceptance": True}))
     assert app.trip is None
     assert app.solve(planning_payload())["plan"]["summary"]["selected_contract_ids"] == []
-    assert app.plan.problem.constraints.snapshot_time == clock.value
+    assert app.proposed_plan.problem.constraints.snapshot_time == clock.value
 
 
 def test_applying_a_replan_rechecks_remaining_horizon(

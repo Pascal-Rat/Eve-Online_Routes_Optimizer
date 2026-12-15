@@ -48,10 +48,19 @@ Every proof covers the scanned jobs and your settings. **Limited jobs** means th
 excluded candidates. Larger loads can take longer to prove.
 A timeout never proves a result. An equally profitable trip might be faster.
 
-[Solve sequence](../src/eve_courier_optimizer/optimization/route_optimizer.py) ·
-[Contract selection](../native/contract_selection.cpp) ·
-[Stop order](../native/stop_order_search.cpp) ·
-[System visits](../native/system_itineraries.cpp) ·
-[Loading plan](../native/itinerary_assignment.cpp) ·
-[Reward ceiling](../native/bounds/trip_flow_bound.cpp) ·
-[Route replay](../src/eve_courier_optimizer/verification/route_replay.py)
+## Follow one solve in the code
+
+Start at [RouteOptimizer.solve](../src/eve_courier_optimizer/optimization/route_optimizer.py)
+and [trace a case](BENCHMARKS.md#see-where-solve-time-goes). Watch two numbers.
+[Replay](../src/eve_courier_optimizer/verification/route_replay.py) verifies what a route earns.
+[RewardSearchState](../src/eve_courier_optimizer/optimization/reward_search.py) checks each new
+ceiling against that reward. Equality proves the optimum.
+
+| To change… | Start here |
+| --- | --- |
+| The first route or its repair | [RouteBuilder](../native/route_builder.cpp) |
+| Which searches apply | [Eligibility checks](../native/search_policy.cpp) |
+| Repeated trips on one lane | [Pack each trip](../native/single_lane_packing.cpp) |
+| Jobs first | [Choose contracts](../native/contract_selection.cpp), then [order stops](../native/stop_order_search.cpp) |
+| Visits first | [Join round trips](../native/system_itineraries.cpp), then [assign cargo](../native/itinerary_assignment.cpp) |
+| The optional OR-Tools bound | [Trip flow](../native/bounds/trip_flow_bound.cpp) |

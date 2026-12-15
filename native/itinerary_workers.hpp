@@ -24,7 +24,9 @@ RewardSearchResult searchGroups(std::size_t groupCount, Amount floor, Clock::tim
             lock.unlock();
             bool finished = true;
             try {
-                if (Clock::now() >= deadline) throw SearchTimeout{};
+                if (Clock::now() >= deadline) {
+                    throw SearchTimeout{};
+                }
                 searchGroup(index, local);
             } catch (const SearchTimeout&) {
                 finished = false;
@@ -40,11 +42,13 @@ RewardSearchResult searchGroups(std::size_t groupCount, Amount floor, Clock::tim
     };
     std::vector<std::future<void>> pending;
     int count = std::min({workers, int(groupCount), int(std::thread::hardware_concurrency())});
-    for (int i = 1; i < count; ++i)
+    for (int i = 1; i < count; ++i) {
         pending.push_back(std::async(std::launch::async, run));
+    }
     run();
-    for (auto& task : pending)
+    for (auto& task : pending) {
         task.get();
+    }
     return {complete, best.reward, std::move(best.visits), best.states};
 }
 } // namespace courier::itinerary

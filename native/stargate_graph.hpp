@@ -25,12 +25,20 @@ class StargateGraph {
         hops[start] = 0;
         for (std::size_t head = 0; head < queue.size(); ++head) {
             int here = queue[head];
-            if (hops[here] == radius || here == target) break;
+            if (hops[here] == radius || here == target) {
+                break;
+            }
             for (int next : neighbors[here]) {
-                if (hops[next] >= 0) continue;
+                if (hops[next] >= 0) {
+                    continue;
+                }
                 hops[next] = hops[here] + 1;
-                if (parent) (*parent)[next] = here;
-                if (next == target) return hops;
+                if (parent) {
+                    (*parent)[next] = here;
+                }
+                if (next == target) {
+                    return hops;
+                }
                 queue.push_back(next);
             }
         }
@@ -58,33 +66,47 @@ class StargateGraph {
     std::unordered_map<Id, int> jumpDistances(Id source, const std::vector<Id>& targets,
                                               bool reverse) const {
         std::unordered_map<Id, int> result;
-        if (!index.contains(source) || targets.empty()) return result;
+        if (!index.contains(source) || targets.empty()) {
+            return result;
+        }
         auto hops = breadthFirstSearch(index.at(source), int(ids.size()), -1, nullptr, reverse);
         for (auto id : targets) {
             auto it = index.find(id);
-            if (it != index.end() && hops[it->second] >= 0) result[id] = hops[it->second];
+            if (it != index.end() && hops[it->second] >= 0) {
+                result[id] = hops[it->second];
+            }
         }
         return result;
     }
 
     std::vector<Id> reachableSystems(Id source, int radius) const {
-        if (!index.contains(source)) return {};
+        if (!index.contains(source)) {
+            return {};
+        }
         auto hops = breadthFirstSearch(index.at(source), radius);
         std::vector<Id> result;
-        for (std::size_t i = 0; i < ids.size(); ++i)
-            if (hops[i] >= 0) result.push_back(ids[i]);
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+            if (hops[i] >= 0) {
+                result.push_back(ids[i]);
+            }
+        }
         return result;
     }
 
     std::optional<std::vector<Id>> shortestPath(Id source, Id destination) const {
-        if (!index.contains(source) || !index.contains(destination)) return std::nullopt;
+        if (!index.contains(source) || !index.contains(destination)) {
+            return std::nullopt;
+        }
         int start = index.at(source), target = index.at(destination);
         std::vector<int> parent(ids.size(), -1);
         auto hops = breadthFirstSearch(start, int(ids.size()), target, &parent);
-        if (hops[target] < 0) return std::nullopt;
+        if (hops[target] < 0) {
+            return std::nullopt;
+        }
         std::vector<Id> result;
-        for (int i = target; i >= 0; i = parent[i])
+        for (int i = target; i >= 0; i = parent[i]) {
             result.push_back(ids[i]);
+        }
         std::reverse(result.begin(), result.end());
         return result;
     }

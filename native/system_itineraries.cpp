@@ -9,49 +9,77 @@ struct Join {
     const TripBound& bound;
     const std::vector<HalfPath>& outward;
     const std::vector<HalfPath>& returning;
-    int left, right;
+    int outwardLegs, returnLegs;
 };
+
+// Either half can serve a job on its own. Across the join we need a pickup
+// in the outward prefix and a delivery in the return suffix.
+bool canImprove(const Join& join, const HalfPath& outbound, const HalfPath& inbound,
+                const Endpoints& jobs, Amount bestReward) {
+    const auto& bound = join.bound;
+    ReachableJobs prefix = outbound.forward;
+    ReachableJobs suffix = inbound.backward;
+    Mask possible = prefix.served | suffix.served | (prefix.seen & suffix.seen);
+    Amount unavailableReward = bound.missing(jobs.all & ~possible);
+    Amount gap = bound.ceiling - unavailableReward - (bestReward + 1) * scale;
+    if (gap < 0) {
+        return false;
+    }
+
+    // Check legs from the midpoint out. If a job cannot finish entirely on
+    // either side of a leg, it must ride that leg or forfeit its net reward.
+    // Charge just one leg at a time to avoid charging the same job twice.
+    Amount legBudget = gap + bound.legAllowance;
+    for (int offset = 0; offset < join.returnLegs; ++offset) {
+        if (offset < join.outwardLegs) {
+            int leg = join.outwardLegs - offset - 1;
+            Mask mustRide = possible & ~(outbound.before[leg] | suffix.served);
+            if (bound.aboard(mustRide) > legBudget) {
+                return false;
+            }
+            int system = outbound.system[leg];
+            suffix.visit(jobs.delivery[system], jobs.pickup[system]);
+        }
+        int leg = join.returnLegs - offset - 1;
+        Mask mustRide = possible & ~(inbound.after[leg] | prefix.served);
+        if (bound.aboard(mustRide) > legBudget) {
+            return false;
+        }
+        int system = inbound.system[leg];
+        prefix.visit(jobs.pickup[system], jobs.delivery[system]);
+    }
+    return true;
+}
+
+void markVisits(std::span<unsigned> visits, const Join& join, const HalfPath& outbound,
+                const HalfPath& inbound) {
+    std::fill(visits.begin(), visits.end(), 0u);
+    for (int visit = 0; visit <= join.outwardLegs; ++visit) {
+        visits[outbound.system[visit]] |= 1u << visit;
+    }
+    // Both halves start at the depot. Reverse the return path, counting
+    // the shared midpoint only once.
+    int lastVisit = join.outwardLegs + join.returnLegs;
+    for (int offset = 0; offset < join.returnLegs; ++offset) {
+        visits[inbound.system[offset]] |= 1u << (lastVisit - offset);
+    }
+}
 
 void searchMatchingHalves(const Join& join, const IndexedRouteProblem& problem,
                           const Endpoints& jobs, BestRoute& best) {
-    const auto& [bound, outward, returning, left, right] = join;
-    for (const auto& a : outward)
-        for (const auto& b : returning) {
+    unsigned visitBits[maxSystems];
+    auto visits = std::span(visitBits).first(problem.distance.size());
+    for (const auto& outbound : join.outward) {
+        for (const auto& inbound : join.returning) {
             best.countState();
-            ReachableJobs prefix = a.forward, suffix = b.backward;
-            Mask possible = prefix.served | suffix.served | (prefix.seen & suffix.seen);
-            Amount gap =
-                bound.ceiling - (best.reward + 1) * scale - bound.missing(jobs.all ^ possible);
-            if (gap < 0) continue;
-            // A job that cannot finish on either side of a leg must ride it.
-            bool fits = true;
-            for (int i = 0; i < right; ++i) {
-                if (i < left) {
-                    int k = left - i - 1, u = a.system[k];
-                    Mask required = possible & ~(a.before[k] | suffix.served);
-                    if (bound.aboard(required) > gap + bound.legAllowance) {
-                        fits = false;
-                        break;
-                    }
-                    suffix.visit(jobs.delivery[u], jobs.pickup[u]);
-                }
-                int k = right - i - 1, v = b.system[k];
-                Mask required = possible & ~(b.after[k] | prefix.served);
-                if (bound.aboard(required) > gap + bound.legAllowance) {
-                    fits = false;
-                    break;
-                }
-                prefix.visit(jobs.pickup[v], jobs.delivery[v]);
+            if (!canImprove(join, outbound, inbound, jobs, best.reward)) {
+                continue;
             }
-            if (!fits) continue;
-            unsigned visits[maxSystems];
-            std::fill_n(visits, problem.distance.size(), 0u);
-            for (int i = 0; i <= left; ++i)
-                visits[a.system[i]] |= 1u << i;
-            for (int i = 0; i < right; ++i)
-                visits[b.system[i]] |= 1u << (left + right - i);
-            assignContracts(problem, visits, left + right, bound.jobLimit, best);
+            markVisits(visits, join, outbound, inbound);
+            assignContracts(problem, visits, join.outwardLegs + join.returnLegs,
+                            join.bound.jobLimit, best);
         }
+    }
 }
 
 } // namespace
@@ -61,37 +89,55 @@ ItineraryAttempt searchSystemItineraries(const IndexedRouteProblem& problem, Amo
                                          Clock::time_point deadline, int workers) {
     using namespace itinerary;
     auto eligibility = itineraryBudget(problem, rewardFloor);
-    if (auto* skip = std::get_if<Skip>(&eligibility)) return *skip;
+    if (auto* skip = std::get_if<Skip>(&eligibility)) {
+        return *skip;
+    }
     auto [legs, jumps] = std::get<ItineraryBudget>(eligibility);
     try {
         Endpoints jobs(problem);
         auto cuts = partitionJumpDistances(problem);
-        if (cuts.size() > maxCuts) cuts.resize(maxCuts);
+        if (cuts.size() > maxCuts) {
+            cuts.resize(maxCuts);
+        }
         Groups groups;
-        if (!enumerateHalves(groups, problem, jobs, cuts, legs, jumps, deadline))
+        if (!enumerateHalves(groups, problem, jobs, cuts, legs, jumps, deadline)) {
             return Skip{"path index budget"};
+        }
         std::map<TripProfile, std::unique_ptr<TripBound>> bounds;
         std::vector<Join> joins;
         std::size_t tableBytes = 0;
         // Split every walk at its middle visit, giving the extra leg of
         // an odd walk to the return half. No padding or assumed tour length.
-        for (const auto& [a, outward] : groups) {
-            if (Clock::now() >= deadline) throw SearchTimeout{};
-            if (!a.legs) continue;
-            for (const auto& [b, returning] : groups) {
-                if (a.system != b.system || b.legs < a.legs || b.legs > a.legs + 1 ||
-                    a.jumps + b.jumps > jumps)
+        for (const auto& [outwardKey, outward] : groups) {
+            if (Clock::now() >= deadline) {
+                throw SearchTimeout{};
+            }
+            if (!outwardKey.legs) {
+                continue;
+            }
+            for (const auto& [returnKey, returning] : groups) {
+                if (outwardKey.system != returnKey.system || returnKey.legs < outwardKey.legs ||
+                    returnKey.legs > outwardKey.legs + 1 ||
+                    outwardKey.jumps + returnKey.jumps > jumps) {
                     continue;
-                TripProfile key{a.jumps + b.jumps, add(a.crossings, b.crossings)};
-                auto [it, inserted] = bounds.try_emplace(key);
-                if (inserted) {
-                    if (Clock::now() >= deadline) throw SearchTimeout{};
-                    it->second = boundTrips(problem, cuts, key, rewardFloor);
-                    tableBytes += sizeof(TripProfile) + (it->second ? sizeof(TripBound) : 0);
                 }
-                if (tableBytes + joins.size() * sizeof(Join) > indexBudget)
+                TripProfile profile{outwardKey.jumps + returnKey.jumps,
+                                    add(outwardKey.crossings, returnKey.crossings)};
+                auto [entry, inserted] = bounds.try_emplace(profile);
+                if (inserted) {
+                    if (Clock::now() >= deadline) {
+                        throw SearchTimeout{};
+                    }
+                    entry->second = boundTrips(problem, cuts, profile, rewardFloor);
+                    tableBytes += sizeof(TripProfile) + (entry->second ? sizeof(TripBound) : 0);
+                }
+                if (tableBytes + joins.size() * sizeof(Join) > indexBudget) {
                     return Skip{"join index budget"};
-                if (it->second) joins.push_back({*it->second, outward, returning, a.legs, b.legs});
+                }
+                if (entry->second) {
+                    joins.push_back(
+                        {*entry->second, outward, returning, outwardKey.legs, returnKey.legs});
+                }
             }
         }
         return searchGroups(joins.size(), rewardFloor, deadline, workers,

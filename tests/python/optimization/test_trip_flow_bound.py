@@ -9,6 +9,7 @@ import pytest
 from benchmarks.run_generalization import prepare_generated_case
 from eve_courier_optimizer.domain import CollateralMode, TravelTimeModel
 from eve_courier_optimizer.optimization.native_route_solver import NativeRouteSolver
+from eve_courier_optimizer.optimization.search_evidence import NativeOutcome
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from eve_courier_optimizer.verification.route_replay import simulate_and_verify
@@ -150,10 +151,11 @@ def test_rejected_group_closes_gap_left_by_pairwise_checks(
     )
     native = NativeRouteSolver(p, tiny_graph)
     exact = native.maximize_reward(None, 1)
-    assert exact.complete and exact.objective_units == 200
+    assert exact.outcome is NativeOutcome.OPTIMAL
+    assert exact.candidate is not None and exact.candidate.reward_units == 200
     before = compute_trip_flow_bound(native.native.indexed, None, 1, 1, 1, False, [])
     after = compute_trip_flow_bound(native.native.indexed, None, 1, 1, 1, False, [[0, 1, 2]])
     assert before.pairs == 0 and before.upper_bound_units == 300
-    assert after.upper_bound_units == exact.objective_units
+    assert after.upper_bound_units == exact.candidate.reward_units
     with pytest.raises(ValueError, match="invalid rejected job"):
         compute_trip_flow_bound(native.native.indexed, None, 1, 1, 1, False, [[3]])

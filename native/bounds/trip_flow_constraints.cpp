@@ -13,10 +13,12 @@ struct TripArc {
 // Split a leg at intermediate systems lying on a shortest path. Each
 // original leg uses any resulting directed arc at most once.
 bool hasIntermediateStop(const JumpMatrix& distance, int from, int to) {
-    for (int k = 0; k < int(distance.size()); ++k)
+    for (int k = 0; k < int(distance.size()); ++k) {
         if (distance[from][k] && distance[k][to] &&
-            distance[from][k] + distance[k][to] == distance[from][to])
+            distance[from][k] + distance[k][to] == distance[from][to]) {
             return true;
+        }
+    }
     return false;
 }
 
@@ -27,7 +29,9 @@ void addCapacityConstraints(TripFlowModel& flow, const std::vector<int>& tasks,
     // Keep the entire linear expression within CP-SAT's integer range.
     Amount systems = problem.distance.size();
     Amount possibleLegs = systems * systems * (2 * Amount(problem.tasks.size()) + 1);
-    if (capacity > (Amount{1} << 62) / (possibleLegs + int(problem.tasks.size()))) return;
+    if (capacity > (Amount{1} << 62) / (possibleLegs + int(problem.tasks.size()))) {
+        return;
+    }
     sat::LinearExpr total, large[3];
     for (int i : tasks) {
         const auto& job = problem.tasks[i];
@@ -37,12 +41,16 @@ void addCapacityConstraints(TripFlowModel& flow, const std::vector<int>& tasks,
             continue;
         }
         total += value * flow.selected[i];
-        for (int k = 1; k <= 3; ++k)
-            if (value > capacity / (k + 1)) large[k - 1] += flow.selected[i];
+        for (int k = 1; k <= 3; ++k) {
+            if (value > capacity / (k + 1)) {
+                large[k - 1] += flow.selected[i];
+            }
+        }
     }
     flow.model.AddLessOrEqual(total, capacity * trips);
-    for (int k = 1; k <= 3; ++k)
+    for (int k = 1; k <= 3; ++k) {
         flow.model.AddLessOrEqual(large[k - 1], k * trips);
+    }
 }
 } // namespace
 
@@ -54,13 +62,21 @@ void TripFlowModel::addTripConstraints() {
     std::vector<sat::LinearExpr> balance(n);
     sat::LinearExpr elapsed = serviceSeconds;
     for (int u = 0; u < n; ++u) {
-        if (Clock::now() >= deadline) return;
+        if (Clock::now() >= deadline) {
+            return;
+        }
         for (int v = 0; v < n; ++v) {
-            if (u == v || hasIntermediateStop(problem.distance, u, v)) continue;
+            if (u == v || hasIntermediateStop(problem.distance, u, v)) {
+                continue;
+            }
             Amount cost = Amount(problem.distance[u][v]) * problem.secondsPerJump;
             int limit = 2 * int(problem.tasks.size()) + 1;
-            if (cost) limit = std::min(limit, int(problem.horizonSeconds / cost));
-            if (!limit) continue;
+            if (cost) {
+                limit = std::min(limit, int(problem.horizonSeconds / cost));
+            }
+            if (!limit) {
+                continue;
+            }
             auto trips = model.NewIntVar(operations_research::Domain(0, limit));
             legs.push_back({u, v, trips});
             balance[u] += trips;
@@ -70,15 +86,19 @@ void TripFlowModel::addTripConstraints() {
     }
     model.AddLessOrEqual(elapsed, problem.horizonSeconds);
     for (int u = 0; u < n; ++u) {
-        if (problem.finishSystem >= 0)
+        if (problem.finishSystem >= 0) {
             model.AddEquality(balance[u], int(u == 0) - int(u == problem.finishSystem));
-        else
+        } else {
             model.AddEquality(balance[u] + model.NewBoolVar(), int(u == 0));
+        }
     }
     const auto constrainPartition = [&](auto isInside) {
         sat::LinearExpr trips, visits, crossingParcels;
-        for (auto& leg : legs)
-            if (!isInside(leg.from) && isInside(leg.to)) trips += leg.count;
+        for (auto& leg : legs) {
+            if (!isInside(leg.from) && isInside(leg.to)) {
+                trips += leg.count;
+            }
+        }
         std::vector<int> crossing;
         int incident = 0;
         for (int i = 0; i < int(problem.tasks.size()); ++i) {
@@ -94,16 +114,22 @@ void TripFlowModel::addTripConstraints() {
             }
         }
         if (!isInside(0)) {
-            if (problem.finishSystem >= 0 && isInside(problem.finishSystem))
+            if (problem.finishSystem >= 0 && isInside(problem.finishSystem)) {
                 model.AddGreaterOrEqual(trips, 1);
-            else if (incident)
+            } else if (incident) {
                 model.AddLessOrEqual(visits, incident * trips);
+            }
         }
-        if (crossing.empty()) return;
-        if (problem.parcelLimit < int(crossing.size()))
+        if (crossing.empty()) {
+            return;
+        }
+        if (problem.parcelLimit < int(crossing.size())) {
             model.AddLessOrEqual(crossingParcels, problem.parcelLimit * trips);
+        }
         addCapacityConstraints(*this, crossing, trips, false);
-        if (problem.rollingCollateral) addCapacityConstraints(*this, crossing, trips, true);
+        if (problem.rollingCollateral) {
+            addCapacityConstraints(*this, crossing, trips, true);
+        }
     };
     // Small maps admit all cuts. For larger maps use the same flow model
     // with port boundaries and successive distance bands around the terminals.
@@ -125,27 +151,39 @@ void TripFlowModel::addTripConstraints() {
         };
         unsigned all = (1u << n) - 1;
         for (unsigned side = 1; side < all; ++side) {
-            if (!isConnected(side) || !isConnected(all ^ side)) continue;
-            if (Clock::now() >= deadline) return;
+            if (!isConnected(side) || !isConnected(all ^ side)) {
+                continue;
+            }
+            if (Clock::now() >= deadline) {
+                return;
+            }
             constrainPartition([&](int i) { return (side >> i) & 1u; });
         }
         return;
     }
     for (int u = 0; u < n; ++u) {
-        if (Clock::now() >= deadline) return;
+        if (Clock::now() >= deadline) {
+            return;
+        }
         constrainPartition([&](int i) { return i == u; });
         constrainPartition([&](int i) { return i != u; });
     }
     auto constrainDistanceBands = [&](const std::vector<int>& distances) {
         std::set<int> levels(distances.begin(), distances.end());
         for (int level : levels) {
-            if (Clock::now() >= deadline) return;
-            if (level == 0) continue;
+            if (Clock::now() >= deadline) {
+                return;
+            }
+            if (level == 0) {
+                continue;
+            }
             constrainPartition([&](int i) { return distances[i] >= level; });
             constrainPartition([&](int i) { return distances[i] < level; });
         }
     };
     constrainDistanceBands(problem.distance[0]);
-    if (problem.finishSystem > 0) constrainDistanceBands(problem.distance[problem.finishSystem]);
+    if (problem.finishSystem > 0) {
+        constrainDistanceBands(problem.distance[problem.finishSystem]);
+    }
 }
 } // namespace courier

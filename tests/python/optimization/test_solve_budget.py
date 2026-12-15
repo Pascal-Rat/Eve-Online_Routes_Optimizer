@@ -135,7 +135,7 @@ def test_unsupported_trip_flow_gives_exact_search_the_whole_budget(
     from unittest.mock import Mock
 
     from eve_courier_optimizer.domain import CollateralMode
-    from eve_courier_optimizer.optimization.search_evidence import RewardSearchResult
+    from eve_courier_optimizer.optimization.search_evidence import NativeOutcome, RewardSearchResult
 
     problem = RouteProblem.from_snapshot(
         make_snapshot(now, *(make_contract(now, i, 101, 102, reward=1 << 52) for i in (1, 2))),
@@ -143,7 +143,7 @@ def test_unsupported_trip_flow_gives_exact_search_the_whole_budget(
         constraints(now, mode=CollateralMode.ROLLING, cargo=10, horizon=30),
     )
     monkeypatch.setattr("time.perf_counter", lambda: 100.0)
-    interrupted = Mock(return_value=RewardSearchResult(problem, None, None, False, 0, 0.0))
+    interrupted = Mock(return_value=RewardSearchResult(problem, NativeOutcome.INTERRUPTED))
     monkeypatch.setattr(NativeRouteSolver, "maximize_reward", interrupted)
     monkeypatch.setattr(
         NativeRouteSolver, "compute_trip_flow_bound", Mock(side_effect=AssertionError)

@@ -7,15 +7,15 @@ from dataclasses import replace
 from datetime import datetime
 
 import pytest
-from ortools.sat.python import cp_model
 
 from eve_courier_optimizer._native import ExactStrategy, IndexedRouteProblem
 from eve_courier_optimizer.domain import CollateralMode, TravelTimeModel
 from eve_courier_optimizer.optimization.native_route_solver import NativeRouteSolver
+from eve_courier_optimizer.optimization.search_evidence import NativeOutcome
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from eve_courier_optimizer.verification.route_replay import VerifiedRoute
-from tests.oracle.pickup_delivery import PickupDeliveryModel
+from tests.oracle.pickup_delivery import optimal_reward
 from tests.support.scenarios import make_contract, make_snapshot, reward_constraints
 
 
@@ -48,32 +48,28 @@ def test_repeated_visits_match_event_circuit(now: datetime, tiny_graph: Universe
                 1,
             )
         ]
+        service_seconds = case % 2
         constraints = replace(
             reward_constraints(
-                now, horizon=40 + 14 * (case % 2), collateral=90, mode=CollateralMode.ROLLING
+                now, horizon=40 + 14 * service_seconds, collateral=90, mode=CollateralMode.ROLLING
             ),
             return_to_start=True,
             cargo_capacity_units=65,
             max_simultaneous_contracts=2 + case % 2,
-            travel=TravelTimeModel(10, case % 2),
+            travel=TravelTimeModel(10, service_seconds),
         )
         problem = RouteProblem.from_snapshot(make_snapshot(now, *jobs), tiny_graph, constraints)
         engine = NativeRouteSolver(problem, tiny_graph)
         seed = engine.build_initial_route()
         assert seed is not None
         answer = engine.maximize_reward(seed, 3, workers=1 + case % 2)
-        assert answer.complete
-        model = PickupDeliveryModel(problem)
-        cp = cp_model.CpSolver()
-        cp.parameters.num_search_workers = 1
-        cp.parameters.max_time_in_seconds = 5
-        assert cp.solve(model.model) == cp_model.OPTIMAL
-        assert answer.upper_bound_units == cp.value(model.total_reward_units)
-        if answer.objective_units is not None:
-            seed = VerifiedRoute.verify(
-                problem, tiny_graph, answer.visits, answer.selected_contract_ids
-            )
-        assert seed.reward_units == answer.upper_bound_units
+        assert answer.outcome is NativeOutcome.OPTIMAL
+        assert answer.upper_bound_units == optimal_reward(problem, seconds=5)
+        route = answer.candidate or seed
+        replay = VerifiedRoute.verify(
+            problem, tiny_graph, route.simulation.visits, route.selected_contract_ids
+        )
+        assert replay.reward_units == answer.upper_bound_units
 
 
 @pytest.mark.parametrize("workers", [1, 4])
@@ -82,7 +78,11 @@ def test_odd_closed_trip_releases_resources_before_loading(workers: int) -> None
     # depend on releasing the incoming parcels and their collateral first.
     problem = IndexedRouteProblem(
         jump_distances=[[0, 1, 1], [1, 0, 1], [1, 1, 0]],
-        tasks=[(u, v, 5, 8, 7, 42, 42, 0) for u, v in [(0, 1), (1, 2), (2, 0)] for _ in range(2)],
+        tasks=[
+            (pickup, delivery, 5, 8, 7, 42, 42, 0)
+            for pickup, delivery in [(0, 1), (1, 2), (2, 0)]
+            for _ in range(2)
+        ],
         finish_system=0,
         horizon_seconds=42,
         seconds_per_jump=10,

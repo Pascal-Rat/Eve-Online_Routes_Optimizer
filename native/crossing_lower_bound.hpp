@@ -28,7 +28,9 @@ struct TripCounts {
     // all parcels in the low word and dedicated loads in the high word.
     static constexpr unsigned dedicated = 1u << 16;
     int minimumTrips(unsigned subset) const {
-        if (!trips.empty()) return trips[subset];
+        if (!trips.empty()) {
+            return trips[subset];
+        }
         return std::max(int(subset != 0), int(subset / dedicated));
     }
     void precompute(const IndexedRouteProblem& problem, WeightedPartition split, int originSide,
@@ -64,21 +66,31 @@ class CrossingLowerBound {
                 const auto& item = boundary.taskMasks[index];
                 // A carried item only needs to cross if its destination is
                 // still opposite us. Ignoring any extra detours is optimistic.
-                if (!aboard || currentSide == 0) outbound += item.outbound;
-                if (!aboard || currentSide == 1) inbound += item.inbound;
+                if (!aboard || currentSide == 0) {
+                    outbound += item.outbound;
+                }
+                if (!aboard || currentSide == 1) {
+                    inbound += item.inbound;
+                }
                 destinations |= item.destination;
             });
             int forward = boundary.tripsByDirection[0].minimumTrips(outbound);
             int reverse = boundary.tripsByDirection[1].minimumTrips(inbound);
-            if (currentSide) std::swap(forward, reverse);
-            if (destinations & (1u << (1 - currentSide))) forward = std::max(1, forward);
+            if (currentSide) {
+                std::swap(forward, reverse);
+            }
+            if (destinations & (1u << (1 - currentSide))) {
+                forward = std::max(1, forward);
+            }
 
             // Crossings alternate. An open route may end on either side.
             int across = finishSystem >= 0 && boundary.split.sideOf(finishSystem) != currentSide;
             int crossings = finishSystem < 0 ? std::max(2 * forward - 1, 2 * reverse)
                                              : 2 * std::max(forward, reverse + across) - across;
             cost += Amount(crossings) * boundary.split.weight;
-            if (cost > 2LL * remainingJumps) return false;
+            if (cost > 2LL * remainingJumps) {
+                return false;
+            }
         }
         return true;
     }

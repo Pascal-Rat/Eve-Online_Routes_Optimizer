@@ -94,8 +94,9 @@ struct IndexedRouteProblem {
     std::optional<CollateralBound> computeCollateralBound(double seconds) const;
     Amount totalReward() const {
         Amount total = 0;
-        for (const auto& job : tasks)
+        for (const auto& job : tasks) {
             total += job.reward;
+        }
         return total;
     }
     ExactSearchResult maximizeReward(Amount rewardFloor, double seconds, int workers = 1) const;
@@ -109,7 +110,9 @@ struct IndexedRouteProblem {
 };
 
 inline Clock::time_point searchDeadline(double seconds) {
-    if (!(seconds >= 0 && seconds <= 86400)) throw std::invalid_argument("invalid search time");
+    if (!(seconds >= 0 && seconds <= 86400)) {
+        throw std::invalid_argument("invalid search time");
+    }
     return Clock::now() +
            std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(seconds));
 }

@@ -26,72 +26,96 @@ class SingleLaneSearch {
     int remainingSlotBound(int nextTask, Amount elapsed) const {
         auto space = [&](TripLoad trip) {
             Amount count = std::min(problem.parcelLimit - trip.count, int(problem.tasks.size()));
-            if (lightestRemaining[nextTask])
+            if (lightestRemaining[nextTask]) {
                 count = std::min(count,
                                  (problem.cargoCapacity - trip.load) / lightestRemaining[nextTask]);
+            }
             return int(count);
         };
-        int free = 0;
-        for (auto trip : trips)
-            free += space(trip);
+        int slots = 0;
+        for (auto trip : trips) {
+            slots += space(trip);
+        }
         Amount travel = trips.empty() ? firstTripSeconds : roundTripSeconds;
         Amount spare = problem.horizonSeconds - elapsed;
         if (travel <= spare) {
             Amount extra = 1 + (spare - travel) / roundTripSeconds;
-            free += int(std::min(extra, Amount(problem.tasks.size()))) * space({});
+            slots += int(std::min(extra, Amount(problem.tasks.size()))) * space({});
         }
-        if (problem.serviceSeconds)
-            free = int(std::min<Amount>(free, spare / (2LL * problem.serviceSeconds)));
-        return std::min(free, int(problem.tasks.size()) - nextTask);
+        if (problem.serviceSeconds) {
+            slots = int(std::min<Amount>(slots, spare / (2LL * problem.serviceSeconds)));
+        }
+        return std::min(slots, int(problem.tasks.size()) - nextTask);
     }
 
     void saveBestPacking(int nextTask, Amount reward) {
         bestReward = reward;
         route.emplace();
-        for (int t = 0; t < int(trips.size()); ++t) {
-            for (int sign : {1, -1})
-                for (int i = 0; i < nextTask; ++i)
-                    if (assignment[i] == t) route->push_back(sign * (i + 1));
+        for (int tripIndex = 0; tripIndex < int(trips.size()); ++tripIndex) {
+            for (int sign : {1, -1}) {
+                for (int taskIndex = 0; taskIndex < nextTask; ++taskIndex) {
+                    if (assignment[taskIndex] == tripIndex) {
+                        route->push_back(sign * (taskIndex + 1));
+                    }
+                }
+            }
         }
     }
 
-    bool assignNextParcel(int i, Amount elapsed, Amount funds, Amount reward) {
-        if (++states % 1024 == 0 && Clock::now() >= deadline) return false;
-        if (reward > bestReward) saveBestPacking(i, reward);
-        if (i == int(problem.tasks.size())) return true;
-        int slots = remainingSlotBound(i, elapsed);
-        if (reward + (rewardPrefix[i + slots] - rewardPrefix[i]) <= bestReward) return true;
+    bool assignNextParcel(int taskIndex, Amount elapsed, Amount funds, Amount reward) {
+        if (++states % 1024 == 0 && Clock::now() >= deadline) {
+            return false;
+        }
+        if (reward > bestReward) {
+            saveBestPacking(taskIndex, reward);
+        }
+        if (taskIndex == int(problem.tasks.size())) {
+            return true;
+        }
+        int slots = remainingSlotBound(taskIndex, elapsed);
+        if (reward + (rewardPrefix[taskIndex + slots] - rewardPrefix[taskIndex]) <= bestReward) {
+            return true;
+        }
 
-        const auto& job = problem.tasks[i];
+        const auto& job = problem.tasks[taskIndex];
         if (job.collateral <= funds) {
-            int used = int(trips.size());
-            for (int t = 0; t <= used; ++t) {
-                Amount time = elapsed + 2LL * problem.serviceSeconds;
-                TripLoad old;
-                if (t == used) {
-                    time += used ? roundTripSeconds : firstTripSeconds;
+            int tripCount = int(trips.size());
+            for (int tripIndex = 0; tripIndex <= tripCount; ++tripIndex) {
+                Amount finishSeconds = elapsed + 2LL * problem.serviceSeconds;
+                TripLoad previousLoad;
+                if (tripIndex == tripCount) {
+                    finishSeconds += tripCount ? roundTripSeconds : firstTripSeconds;
                 } else {
-                    old = trips[t];
+                    previousLoad = trips[tripIndex];
                     // Equal loads and counts make two trips interchangeable.
-                    if (std::find(trips.begin(), trips.begin() + t, old) != trips.begin() + t)
+                    if (std::find(trips.begin(), trips.begin() + tripIndex, previousLoad) !=
+                        trips.begin() + tripIndex) {
                         continue;
+                    }
                 }
-                if (time > problem.horizonSeconds || old.count >= problem.parcelLimit ||
-                    job.volume > problem.cargoCapacity - old.load)
+                if (finishSeconds > problem.horizonSeconds ||
+                    previousLoad.count >= problem.parcelLimit ||
+                    job.volume > problem.cargoCapacity - previousLoad.load) {
                     continue;
-                if (t == used) trips.emplace_back();
-                trips[t] = {old.load + job.volume, old.count + 1};
-                assignment[i] = t;
-                if (!assignNextParcel(i + 1, time, funds - job.collateral, reward + job.reward))
+                }
+                if (tripIndex == tripCount) {
+                    trips.emplace_back();
+                }
+                trips[tripIndex] = {previousLoad.load + job.volume, previousLoad.count + 1};
+                assignment[taskIndex] = tripIndex;
+                if (!assignNextParcel(taskIndex + 1, finishSeconds, funds - job.collateral,
+                                      reward + job.reward)) {
                     return false;
-                if (t == used)
+                }
+                if (tripIndex == tripCount) {
                     trips.pop_back();
-                else
-                    trips[t] = old;
+                } else {
+                    trips[tripIndex] = previousLoad;
+                }
             }
         }
-        assignment[i] = -1;
-        return assignNextParcel(i + 1, elapsed, funds, reward);
+        assignment[taskIndex] = -1;
+        return assignNextParcel(taskIndex + 1, elapsed, funds, reward);
     }
 
   public:
@@ -104,8 +128,9 @@ class SingleLaneSearch {
           roundTripSeconds(2LL * problem.distance[from][to] * problem.secondsPerJump),
           assignment(problem.tasks.size()), lightestRemaining(problem.tasks.size()),
           bestReward(rewardFloor) {
-        for (const auto& job : problem.tasks)
+        for (const auto& job : problem.tasks) {
             rewardPrefix.push_back(rewardPrefix.back() + job.reward);
+        }
         Amount volume = problem.cargoCapacity;
         for (int i = int(problem.tasks.size()) - 1; i >= 0; --i) {
             volume = std::min(volume, problem.tasks[i].volume);
@@ -125,7 +150,9 @@ class SingleLaneSearch {
 std::optional<RewardSearchResult> IndexedRouteProblem::solveSingleLane(Amount rewardFloor,
                                                                        double seconds) const {
     auto lane = singleLane(*this);
-    if (!lane) return std::nullopt;
+    if (!lane) {
+        return std::nullopt;
+    }
     return SingleLaneSearch(*this, rewardFloor, seconds, lane->pickup, lane->delivery)
         .maximizeReward();
 }

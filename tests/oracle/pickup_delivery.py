@@ -365,3 +365,17 @@ class PickupDeliveryModel:
             visits.append(event.visit)
             current_node_id = next_node_id
         return tuple(visits), selected_contract_ids
+
+
+def optimal_reward(problem: RouteProblem, *, seconds: float | None = None) -> int | None:
+    """Require an independent proof for each small instance under test."""
+    reference = PickupDeliveryModel(problem)
+    solver = cp_model.CpSolver()
+    solver.parameters.num_search_workers = 1
+    if seconds is not None:
+        solver.parameters.max_time_in_seconds = seconds
+    status = solver.solve(reference.model)
+    if status == cp_model.INFEASIBLE:
+        return None
+    assert status == cp_model.OPTIMAL, status
+    return solver.value(reference.total_reward_units)

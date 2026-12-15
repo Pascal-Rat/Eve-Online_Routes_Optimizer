@@ -33,8 +33,9 @@ struct SubsetSums {
     void build(std::span<const Amount> weights) {
         for (int i = 0; i < int(weights.size()); ++i) {
             int bit = 1 << (i % 8);
-            for (int j = 0; j < bit; ++j)
+            for (int j = 0; j < bit; ++j) {
                 sums[i / 8][bit + j] = sums[i / 8][j] + weights[i];
+            }
         }
     }
     Amount operator()(Mask bits) const {

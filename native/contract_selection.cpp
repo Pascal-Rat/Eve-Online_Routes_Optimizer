@@ -11,6 +11,10 @@ struct SelectionBranch {
     int nextCandidate = 0;
 };
 
+// Limit the constraints passed to the optional trip flow model. Keeping
+// fewer exclusions weakens that bound without changing the exact search.
+constexpr std::size_t maxInfeasibleSelections = 256;
+
 class ContractSelectionSearch {
     const IndexedRouteProblem& problem;
     Clock::time_point deadline;
@@ -23,21 +27,29 @@ class ContractSelectionSearch {
     InfeasibleSelections infeasibleSelections;
 
     void checkDeadline() const {
-        if (Clock::now() >= deadline) throw SearchTimeout{};
+        if (Clock::now() >= deadline) {
+            throw SearchTimeout{};
+        }
     }
 
     bool canFitSelection(int selectedCount, int minimumTaskCount) {
-        if (++feasibilityChecks % 512 == 0) checkDeadline();
+        if (++feasibilityChecks % 512 == 0) {
+            checkDeadline();
+        }
         int limit = problem.jumpBudget(minimumTaskCount);
-        if (limit < 0) return false;
+        if (limit < 0) {
+            return false;
+        }
         auto tasks = std::span(selectedTasks).first(selectedCount);
         // Until the selection could win, a necessary condition is enough.
         // On large maps direct order checks also help eliminate remote jobs.
-        if (selectedCount < minimumTaskCount && !crossings.empty())
+        if (selectedCount < minimumTaskCount && !crossings.empty()) {
             return crossings.canFitJumpBudget(0, limit, [&](auto add) {
-                for (int i : tasks)
+                for (int i : tasks) {
                     add(i, false);
+                }
             });
+        }
         return stopOrder.findFeasibleOrder(tasks, limit);
     }
 
@@ -49,36 +61,46 @@ class ContractSelectionSearch {
         std::vector<Amount> rewardPrefix;
         rewardPrefix.reserve(candidates.size() + 1);
         rewardPrefix.push_back(reward);
-        for (int j : candidates)
-            rewardPrefix.push_back(rewardPrefix.back() + problem.tasks[j].reward);
+        for (int taskIndex : candidates) {
+            rewardPrefix.push_back(rewardPrefix.back() + problem.tasks[taskIndex].reward);
+        }
         auto minimumJobsToBeat = [&](Amount target) {
             return int(std::upper_bound(rewardPrefix.begin(), rewardPrefix.end(), target) -
                        rewardPrefix.begin());
         };
-        for (int i = 0; i < int(candidates.size()); ++i) {
-            if (result.potentialReward + (rewardPrefix.back() - rewardPrefix[i]) <= bestReward)
+        for (int position = 0; position < int(candidates.size()); ++position) {
+            // The kept prefix plus the entire unchecked suffix overestimates
+            // every completion, even if the remaining jobs are mutually exclusive.
+            if (result.potentialReward + (rewardPrefix.back() - rewardPrefix[position]) <=
+                bestReward) {
                 break;
-            int j = candidates[i];
-            const auto& job = problem.tasks[j];
-            if (!problem.rollingCollateral && job.collateral > remainingCollateral) continue;
+            }
+            int taskIndex = candidates[position];
+            const auto& job = problem.tasks[taskIndex];
+            if (!problem.rollingCollateral && job.collateral > remainingCollateral) {
+                continue;
+            }
             int otherJobsNeeded = minimumJobsToBeat(bestReward - job.reward);
+            // If the highest-paying prefix reaches this job, it already
+            // counts the candidate. Otherwise add it to that prefix once.
             int jobsNeeded =
-                otherJobsNeeded <= i ? otherJobsNeeded + 1 : minimumJobsToBeat(bestReward);
-            selectedTasks[selectedCount] = j;
+                otherJobsNeeded <= position ? otherJobsNeeded + 1 : minimumJobsToBeat(bestReward);
+            selectedTasks[selectedCount] = taskIndex;
             if (!canFitSelection(selectedCount + 1, selectedCount + jobsNeeded)) {
                 // A failed full manifest rules out every superset. A partial
                 // test reserved time for future jobs, so its failure cannot.
-                if (jobsNeeded == 1 && infeasibleSelections.size() < 256)
+                if (jobsNeeded == 1 && infeasibleSelections.size() < maxInfeasibleSelections) {
                     infeasibleSelections.emplace_back(selectedTasks.begin() +
                                                           problem.mandatoryCount,
                                                       selectedTasks.begin() + selectedCount + 1);
+                }
                 continue;
             }
             if (reward + job.reward > bestReward) {
                 bestReward = reward + job.reward;
                 route = stopOrder.route;
             }
-            result.candidates.push_back(j);
+            result.candidates.push_back(taskIndex);
             result.potentialReward += job.reward;
         }
         return result;
@@ -98,11 +120,11 @@ class ContractSelectionSearch {
                 stack.pop_back();
                 continue;
             }
-            int j = current.candidates[current.nextCandidate++];
-            const auto& job = problem.tasks[j];
+            int taskIndex = current.candidates[current.nextCandidate++];
+            const auto& job = problem.tasks[taskIndex];
             current.potentialReward -= job.reward;
             int selectedCount = problem.mandatoryCount + int(stack.size());
-            selectedTasks[selectedCount - 1] = j;
+            selectedTasks[selectedCount - 1] = taskIndex;
             stack.push_back(buildSelectionBranch(
                 selectedCount, std::span(current.candidates).subspan(current.nextCandidate),
                 current.reward + job.reward,
@@ -123,10 +145,11 @@ class ContractSelectionSearch {
         try {
             checkDeadline();
             if (bestReward < 0) {
-                if (!canFitSelection(problem.mandatoryCount, problem.mandatoryCount))
+                if (!canFitSelection(problem.mandatoryCount, problem.mandatoryCount)) {
                     return {RewardSearchResult{true, -1, std::nullopt, stopOrder.states},
                             InfeasibleSelections{}, ExactStrategy::ContractSelection,
                             fallback.reason};
+                }
                 bestReward = problem.committedReward;
                 route = stopOrder.route;
             }
@@ -145,12 +168,14 @@ class ContractSelectionSearch {
 
 ExactSearchResult IndexedRouteProblem::maximizeReward(Amount rewardFloor, double seconds,
                                                       int workers) const {
-    if (rewardFloor < -1 || rewardFloor > (Amount{1} << 62))
+    if (rewardFloor < -1 || rewardFloor > (Amount{1} << 62)) {
         throw std::invalid_argument("invalid reward floor");
+    }
     auto deadline = searchDeadline(seconds);
     auto attempt = searchSystemItineraries(*this, rewardFloor, deadline, workers);
-    if (auto* result = std::get_if<RewardSearchResult>(&attempt))
+    if (auto* result = std::get_if<RewardSearchResult>(&attempt)) {
         return {std::move(*result), InfeasibleSelections{}, ExactStrategy::SystemVisits, {}};
+    }
     return ContractSelectionSearch(*this, rewardFloor, deadline)
         .maximizeReward(std::get<Skip>(attempt));
 }

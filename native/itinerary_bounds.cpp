@@ -1,26 +1,72 @@
 #include "itinerary_bounds.hpp"
 #include <cmath>
+#include <limits>
 
 namespace courier::itinerary {
+namespace {
+// A profile is reused by many walks, so we spend more passes pricing it
+// than pricing an individual walk. Stopping early only loosens the bound.
+constexpr int profilePricingPasses = 96;
+constexpr int typicalParcelsPerHold = 5;
+constexpr double priceStepMultiplier = 1.3;
+constexpr Amount priceLimit = Amount{1} << 48; // Fixed-point arithmetic headroom.
+
+// Start with half the median reward for a typical parcel on one crowded leg.
+Amount initialLegPrice(const IndexedRouteProblem& problem) {
+    Amount medianReward = problem.tasks[problem.tasks.size() / 2].reward;
+    Amount typicalVolume = std::max(Amount{1}, problem.cargoCapacity / typicalParcelsPerHold);
+    return medianReward * scale / (2 * typicalVolume);
+}
+
+int availableJobSlots(const IndexedRouteProblem& problem, int jumps) {
+    int jobs = int(problem.tasks.size());
+    if (!problem.serviceSeconds) {
+        return jobs;
+    }
+    Amount seconds = problem.horizonSeconds - Amount(jumps) * problem.secondsPerJump;
+    return int(std::min<Amount>(jobs, seconds / (2LL * problem.serviceSeconds)));
+}
+
+// Each partition contributes two bits, one for each direction of travel.
+unsigned requiredCrossings(const RouteTask& job, std::span<const WeightedPartition> cuts) {
+    unsigned required = 0;
+    for (int cut = 0; cut < int(cuts.size()); ++cut) {
+        int side = cuts[cut].sideOf(job.pickup);
+        if (side != cuts[cut].sideOf(job.delivery)) {
+            required |= 1u << (2 * cut + side);
+        }
+    }
+    return required;
+}
+
+} // namespace
+
 bool CapacityPrices::adjust(std::span<Amount> excess, int extraJobs, Amount capacity, Amount gap) {
     // Projected subgradient step. Floating point only suggests the next
     // prices. All comparisons against the incumbent use integer bounds.
-    const double typicalLoad = std::max(1.0, double(capacity) / 5);
-    if (!service && extraJobs < 0) extraJobs = 0;
-    double norm = std::pow(typicalLoad * extraJobs, 2);
-    for (int i = 0; i < int(excess.size()); ++i) {
-        if (!cargo[i] && excess[i] < 0) excess[i] = 0;
-        norm += double(excess[i]) * double(excess[i]);
+    const double typicalLoad = std::max(1.0, double(capacity) / typicalParcelsPerHold);
+    // A zero price cannot decrease. Exclude such directions from the step size.
+    if (!service && extraJobs < 0) {
+        extraJobs = 0;
     }
-    if (!norm) return false;
-    const double step = 1.3 * double(gap + scale) / norm;
+    double squaredNorm = std::pow(typicalLoad * extraJobs, 2);
+    for (int i = 0; i < int(excess.size()); ++i) {
+        if (!cargo[i] && excess[i] < 0) {
+            excess[i] = 0;
+        }
+        squaredNorm += double(excess[i]) * double(excess[i]);
+    }
+    if (!squaredNorm) {
+        return false;
+    }
+    const double step = priceStepMultiplier * double(gap + scale) / squaredNorm;
     auto update = [step](Amount& price, double delta, Amount limit) {
         price = Amount(std::clamp(double(price) + step * delta + 0.5, 0., double(limit)));
     };
-    constexpr Amount limit = Amount{1} << 48;
-    update(service, typicalLoad * typicalLoad * extraJobs, limit);
-    for (int i = 0; i < int(excess.size()); ++i)
-        update(cargo[i], double(excess[i]), limit / std::max(Amount{1}, capacity));
+    update(service, typicalLoad * typicalLoad * extraJobs, priceLimit);
+    for (int i = 0; i < int(excess.size()); ++i) {
+        update(cargo[i], double(excess[i]), priceLimit / std::max(Amount{1}, capacity));
+    }
     return true;
 }
 
@@ -30,68 +76,75 @@ bool CapacityPrices::adjust(std::span<Amount> excess, int extraJobs, Amount capa
 std::unique_ptr<TripBound> boundTrips(const IndexedRouteProblem& problem,
                                       std::span<const WeightedPartition> cuts,
                                       const TripProfile& profile, Amount floor) {
-    const int n = int(problem.tasks.size());
-    int slots = n;
-    if (problem.serviceSeconds) {
-        Amount left = problem.horizonSeconds - Amount(profile.jumps) * problem.secondsPerJump;
-        slots = int(std::min<Amount>(n, left / (2LL * problem.serviceSeconds)));
-    }
-    Amount capacity = problem.cargoCapacity;
-    int directions = 2 * int(cuts.size());
+    const int taskCount = int(problem.tasks.size());
+    const int slots = availableJobSlots(problem, profile.jumps);
+    const Amount capacity = problem.cargoCapacity;
+    const int directions = 2 * int(cuts.size());
     Amount available[2 * maxCuts] = {};
-    for (int i = 0; i < directions; ++i)
-        available[i] = capacity * (profile.crossings[i / 2] / 2);
-    unsigned required[maxTasks] = {};
-    for (int i = 0; i < n; ++i) {
-        const auto& job = problem.tasks[i];
-        for (int j = 0; j < int(cuts.size()); ++j) {
-            int side = cuts[j].sideOf(job.pickup);
-            if (side != cuts[j].sideOf(job.delivery)) required[i] |= 1u << (2 * j + side);
-        }
+    for (int direction = 0; direction < directions; ++direction) {
+        available[direction] = capacity * (profile.crossings[direction / 2] / 2);
     }
+    unsigned required[maxTasks] = {};
+    for (int task = 0; task < taskCount; ++task) {
+        required[task] = requiredCrossings(problem.tasks[task], cuts);
+    }
+
     CapacityPrices prices;
-    if (slots < n) prices.service = problem.tasks[slots].reward * scale;
-    Amount best = std::numeric_limits<Amount>::max();
+    if (slots < taskCount) {
+        prices.service = problem.tasks[slots].reward * scale;
+    }
+    Amount tightestCeiling = std::numeric_limits<Amount>::max();
     std::array<Amount, maxTasks> weights{};
-    for (int pass = 0; pass < 96; ++pass) {
+    for (int pass = 0; pass < profilePricingPasses; ++pass) {
         Amount excess[2 * maxCuts] = {};
         Amount bound = prices.service * slots;
-        for (int k = 0; k < directions; ++k) {
-            bound += available[k] * prices.cargo[k];
-            excess[k] = -available[k];
+        for (int direction = 0; direction < directions; ++direction) {
+            bound += available[direction] * prices.cargo[direction];
+            excess[direction] = -available[direction];
         }
-        std::array<Amount, maxTasks> net{};
+        std::array<Amount, maxTasks> netRewards{};
         int jobs = 0;
-        for (int i = 0; i < n; ++i) {
-            const auto& job = problem.tasks[i];
+        for (int task = 0; task < taskCount; ++task) {
+            const auto& job = problem.tasks[task];
             Amount value = job.reward * scale - prices.service;
-            for (unsigned bits = required[i]; bits; bits &= bits - 1)
+            for (unsigned bits = required[task]; bits; bits &= bits - 1) {
                 value -= prices.cargo[std::countr_zero(bits)] * job.volume;
-            if (value <= 0) continue;
+            }
+            if (value <= 0) {
+                continue;
+            }
             bound += value;
-            net[i] = value;
+            netRewards[task] = value;
             ++jobs;
-            for (unsigned bits = required[i]; bits; bits &= bits - 1)
+            for (unsigned bits = required[task]; bits; bits &= bits - 1) {
                 excess[std::countr_zero(bits)] += job.volume;
+            }
         }
+        // Relaxed jobs pay only for unavoidable crossings. Even this optimistic
+        // reward must reach the next integer above the verified floor.
         Amount gap = bound - (floor + 1) * scale;
-        if (gap < 0) return nullptr;
-        if (bound < best) {
-            best = bound;
-            weights = net;
+        if (gap < 0) {
+            return nullptr;
         }
-        if (!prices.adjust({excess, std::size_t(directions)}, jobs - slots, capacity, gap)) break;
+        if (bound < tightestCeiling) {
+            tightestCeiling = bound;
+            weights = netRewards;
+        }
+        if (!prices.adjust({excess, std::size_t(directions)}, jobs - slots, capacity, gap)) {
+            break;
+        }
     }
     auto result = std::make_unique<TripBound>();
     result->jobLimit = slots;
-    result->ceiling = best;
+    result->ceiling = tightestCeiling;
     result->missing.build(weights);
     // Charge a single overloaded leg. A job forced aboard must either
     // use its volume there or forfeit its entire net contribution.
-    Amount price = problem.tasks[n / 2].reward * scale / (2 * std::max(Amount{1}, capacity / 5));
+    Amount price = initialLegPrice(problem);
     result->legAllowance = price * capacity;
-    for (int i = 0; i < n; ++i)
-        weights[i] = std::min(weights[i], price * problem.tasks[i].volume);
+    for (int task = 0; task < taskCount; ++task) {
+        weights[task] = std::min(weights[task], price * problem.tasks[task].volume);
+    }
     result->aboard.build(weights);
     return result;
 }

@@ -48,6 +48,165 @@ class RouteOptimizer:
         self.steps: list[PhaseMeasurement] = []
         self._phase_start = 0.0
 
+    def solve(self) -> SolveResult:
+        """Maximize reward first. Shortening the same manifest cannot improve its reward."""
+        self.steps.clear()
+        started = time.perf_counter()
+        self._phase_start = started
+        budget = SolveBudget(self.config.max_time_seconds)
+        search = RewardSearchState(self.problem)
+        if search.proven_infeasible:
+            return build_solve_result(search)
+
+        solver = NativeRouteSolver(self.problem, self.graph)
+        self._construct_route(search, solver, budget)
+
+        # The native search and the optional trip flow bound share one deadline.
+        native_seconds = 0.0
+        if not search.finished and not budget.expired():
+            trip_flow_limit = (
+                0.0 if solver.trip_flow_skip_reason else self.config.relaxation_time_seconds
+            )
+            native_start = time.perf_counter()
+            self._search_native(search, solver, budget, trip_flow_limit)
+            native_seconds = time.perf_counter() - native_start
+            if trip_flow_limit and not search.finished and not budget.expired():
+                self._apply_trip_flow_bound(search, solver, budget)
+
+        if search.reward_proven:
+            self._shorten_route(search, solver, budget)
+            self._verify_with_exhaustive_search(search, budget)
+        return build_solve_result(
+            search,
+            wall_time_seconds=time.perf_counter() - started,
+            native_search_seconds=native_seconds,
+        )
+
+    def _construct_route(
+        self, search: RewardSearchState, solver: NativeRouteSolver, budget: SolveBudget
+    ) -> None:
+        if self.progress:
+            self.progress("Building a feasible route")
+        route = solver.build_initial_route(deadline=budget.deadline)
+        if route is not None:
+            search.consider_route(route)
+        reason = solver.trip_flow_skip_reason
+        self._record_phase(
+            "construct", search, detail=f"trip flow skipped ({reason})" if reason else ""
+        )
+
+    def _search_native(
+        self,
+        search: RewardSearchState,
+        solver: NativeRouteSolver,
+        budget: SolveBudget,
+        trip_flow_limit: float,
+    ) -> None:
+        # A single lane is a packing problem. Otherwise use the wallet ceiling
+        # and a verified starting route to prune the general exact search.
+        packing_result = solver.solve_single_lane(search.incumbent, budget.remaining())
+        if packing_result is not None:
+            search.apply_native(packing_result)
+            self._record_phase("single_lane", search, states=packing_result.explored_states)
+            return
+
+        self._improve_starting_route(search, solver, budget)
+        if search.finished or budget.expired():
+            return
+
+        seconds = budget.exact_search_seconds(trip_flow_limit)
+        result = solver.maximize_reward(search.incumbent, seconds, self.config.num_workers)
+        search.apply_native(result)
+        self._record_phase(
+            "exact",
+            search,
+            states=result.explored_states,
+            exclusions=solver.infeasible_selection_count,
+            detail=result.strategy,
+        )
+
+    def _improve_starting_route(
+        self, search: RewardSearchState, solver: NativeRouteSolver, budget: SolveBudget
+    ) -> None:
+        wallet = solver.compute_collateral_bound(budget.remaining())
+        if wallet is not None:
+            search.apply_collateral(wallet)
+            self._record_phase("wallet", search)
+        if search.incumbent is None or search.finished or budget.expired():
+            return
+
+        # Repair can move a shared pickup or try a better combination of jobs.
+        proposal = wallet.proposed_contract_ids if wallet else ()
+        must_share_pickups = len(search.incumbent.selected_contract_ids) > len(
+            self.problem.endpoint_system_ids
+        )
+        if proposal or must_share_pickups:
+            self._improve_route(search, solver, proposal, budget.initial_repair_deadline())
+
+    def _improve_route(
+        self,
+        search: RewardSearchState,
+        solver: NativeRouteSolver,
+        proposal: tuple[int, ...],
+        deadline: float,
+    ) -> None:
+        assert search.upper_bound_units is not None
+        candidate = solver.improve_route(
+            search.incumbent,
+            proposal,
+            ceiling=search.upper_bound_units,
+            seed=self.config.random_seed,
+            deadline=deadline,
+        )
+        if candidate:
+            search.consider_route(candidate)
+        self._record_phase("repair", search)
+
+    def _apply_trip_flow_bound(
+        self, search: RewardSearchState, solver: NativeRouteSolver, budget: SolveBudget
+    ) -> None:
+        if self.progress:
+            self.progress("Bounding reward and trying the proposed contracts")
+        result = solver.compute_trip_flow_bound(
+            search.incumbent,
+            deadline=budget.deadline,
+            limit=self.config.relaxation_time_seconds,
+            seed=self.config.random_seed,
+            workers=self.config.num_workers,
+            log=self.config.log_search_progress,
+        )
+        search.apply_trip_flow(result)
+        self._record_phase("trip_flow_bound", search, detail=result.status.value)
+        if search.finished or budget.expired() or search.incumbent is None:
+            return
+        if result.proposed_contract_ids:
+            self._improve_route(search, solver, result.proposed_contract_ids, budget.deadline)
+
+    def _shorten_route(
+        self, search: RewardSearchState, solver: NativeRouteSolver, budget: SolveBudget
+    ) -> None:
+        if not self.config.minimize_finish_time_after_proof or budget.expired():
+            return
+        assert search.incumbent is not None
+        if self.progress:
+            self.progress("Reward proven. Checking for a shorter route")
+        seconds = budget.remaining(self.config.secondary_time_seconds)
+        shorter, _ = solver.minimize_manifest_jumps(search.incumbent, seconds)
+        search.consider_route(shorter)
+        self._record_phase("shorten", search)
+
+    def _verify_with_exhaustive_search(
+        self, search: RewardSearchState, budget: SolveBudget
+    ) -> None:
+        limit = self.config.independent_reference_limit
+        if budget.expired() or reference_skip_reason(search.problem, limit):
+            return
+        reference = solve_exhaustively(
+            search.problem, contract_limit=limit, deadline=budget.deadline
+        )
+        search.check_reference(reference)
+        self._record_phase("reference", search)
+
     def _record_phase(
         self,
         phase: str,
@@ -70,141 +229,3 @@ class RouteOptimizer:
             )
         )
         self._phase_start = now
-
-    def solve(self) -> SolveResult:
-        self.steps.clear()
-        started = self._phase_start = time.perf_counter()
-        budget = SolveBudget(self.config.max_time_seconds)
-        if self.progress:
-            self.progress("Building a feasible route")
-        problem = self.problem
-        search = RewardSearchState(problem)
-        if search.proven_infeasible:
-            return build_solve_result(search)
-        solver = NativeRouteSolver(problem, self.graph)
-        initial_route = solver.build_initial_route(deadline=budget.deadline)
-        if initial_route:
-            search.consider_route(initial_route)
-        native_seconds = 0.0
-        skip = solver.trip_flow_skip_reason
-        relaxation_limit = 0.0 if skip is not None else self.config.relaxation_time_seconds
-        self._record_phase(
-            "construct", search, detail=f"trip flow skipped ({skip})" if skip else ""
-        )
-        if not search.finished and not budget.expired():
-            native_start = time.perf_counter()
-            self._run_reward_search(search, budget, solver, relaxation_limit)
-            native_seconds = time.perf_counter() - native_start
-            if relaxation_limit and not search.finished and not budget.expired():
-                self._apply_trip_flow_bound(search, budget, solver)
-
-        if search.reward_proven and not budget.expired():
-            if self.config.minimize_finish_time_after_proof:
-                assert search.incumbent is not None
-                if self.progress:
-                    self.progress("Reward proven. Checking for a shorter route")
-                shorter, _ = solver.minimize_manifest_jumps(
-                    search.incumbent, budget.remaining(self.config.secondary_time_seconds)
-                )
-                search.consider_route(shorter)
-                self._record_phase("shorten", search)
-            self._verify_with_exhaustive_search(search, budget)
-        return build_solve_result(
-            search,
-            wall_time_seconds=time.perf_counter() - started,
-            native_search_seconds=native_seconds,
-        )
-
-    def _run_reward_search(
-        self,
-        search: RewardSearchState,
-        budget: SolveBudget,
-        solver: NativeRouteSolver,
-        relaxation_limit: float,
-    ) -> None:
-        # A single lane is a packing problem. Otherwise use the wallet ceiling
-        # and a verified starting route to prune the general exact search.
-        packing_result = solver.solve_single_lane(search.incumbent, budget.remaining())
-        if packing_result is not None:
-            search.apply_native(packing_result)
-            self._record_phase("single_lane", search, packing_result.explored_states)
-            return
-
-        collateral_bound = solver.compute_collateral_bound(budget.remaining())
-        if collateral_bound is not None:
-            search.apply_collateral(collateral_bound)
-            self._record_phase("wallet", search)
-        proposal = collateral_bound.proposed_contract_ids if collateral_bound else ()
-        if search.incumbent and not search.reward_proven and not budget.expired():
-            # More jobs than ports guarantees shared pickups. Otherwise only
-            # spend time on repair when the wallet suggests a specific mix.
-            selected_count = len(search.incumbent.selected_contract_ids)
-            if proposal or selected_count > len(self.problem.endpoint_system_ids):
-                self._improve_route(search, solver, proposal, budget.initial_repair_deadline())
-        if not search.finished and not budget.expired():
-            seconds = budget.exact_search_seconds(relaxation_limit)
-            result = solver.maximize_reward(search.incumbent, seconds, self.config.num_workers)
-            search.apply_native(result)
-            self._record_phase(
-                "exact",
-                search,
-                result.explored_states,
-                solver.infeasible_selection_count,
-                result.strategy,
-            )
-
-    def _improve_route(
-        self,
-        search: RewardSearchState,
-        solver: NativeRouteSolver,
-        proposal: tuple[int, ...],
-        deadline: float,
-    ) -> None:
-        assert search.upper_bound_units is not None
-        candidate = solver.improve_route(
-            search.incumbent,
-            proposal,
-            ceiling=search.upper_bound_units,
-            seed=self.config.random_seed,
-            deadline=deadline,
-        )
-        if candidate:
-            search.consider_route(candidate)
-        self._record_phase("repair", search)
-
-    def _apply_trip_flow_bound(
-        self, search: RewardSearchState, budget: SolveBudget, solver: NativeRouteSolver
-    ) -> None:
-        if self.progress:
-            self.progress("Bounding reward and trying the proposed contracts")
-        result = solver.compute_trip_flow_bound(
-            search.incumbent,
-            deadline=budget.deadline,
-            limit=self.config.relaxation_time_seconds,
-            seed=self.config.random_seed,
-            workers=self.config.num_workers,
-            log=self.config.log_search_progress,
-        )
-        search.apply_trip_flow(result)
-        self._record_phase("trip_flow_bound", search, detail=result.status.value)
-        if search.proven_infeasible:
-            return
-        if (
-            result.proposed_contract_ids
-            and search.incumbent
-            and not search.reward_proven
-            and not budget.expired()
-        ):
-            self._improve_route(search, solver, result.proposed_contract_ids, budget.deadline)
-
-    def _verify_with_exhaustive_search(
-        self, search: RewardSearchState, budget: SolveBudget
-    ) -> None:
-        limit = self.config.independent_reference_limit
-        if budget.expired() or reference_skip_reason(search.problem, limit):
-            return
-        reference = solve_exhaustively(
-            search.problem, contract_limit=limit, deadline=budget.deadline
-        )
-        search.check_reference(reference)
-        self._record_phase("reference", search)

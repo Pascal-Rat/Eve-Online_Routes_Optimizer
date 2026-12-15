@@ -10,6 +10,7 @@ from eve_courier_optimizer._native import RewardSearchResult as NativeSearchResu
 from eve_courier_optimizer.optimization.native_problem import NativeProblem
 from eve_courier_optimizer.optimization.search_evidence import (
     CollateralBound,
+    NativeOutcome,
     RewardSearchResult,
     SearchMethod,
     TripFlowResult,
@@ -34,10 +35,7 @@ class NativeRouteSolver:
         self.graph = graph
         self.native = NativeProblem(problem)
         self._infeasible_selections: list[list[int]] = []
-
-    @property
-    def trip_flow_skip_reason(self) -> str | None:
-        return self.native.indexed.trip_flow_skip_reason
+        self.trip_flow_skip_reason = self.native.indexed.trip_flow_skip_reason
 
     def _verify(self, route: list[int]) -> VerifiedRoute:
         return VerifiedRoute.verify(self.problem, self.graph, *self.native.decode_route(route))
@@ -108,20 +106,16 @@ class NativeRouteSolver:
     def solve_single_lane(
         self, incumbent: VerifiedRoute | None, seconds: float
     ) -> RewardSearchResult | None:
-        start = time.perf_counter()
         result = self.native.indexed.solve_single_lane(
             self._reward_floor(incumbent), min(MAX_SEARCH_SECONDS, seconds)
         )
-        return (
-            self._decode_search_result(start, result, method=SearchMethod.SINGLE_LANE_PACKING)
-            if result is not None
-            else None
-        )
+        if result is None:
+            return None
+        return self._decode_search_result(result, SearchMethod.SINGLE_LANE_PACKING, "single lane")
 
     def maximize_reward(
         self, incumbent: VerifiedRoute | None, seconds: float, workers: int = 1
     ) -> RewardSearchResult:
-        start = time.perf_counter()
         result = self.native.indexed.maximize_reward(
             self._reward_floor(incumbent), min(MAX_SEARCH_SECONDS, seconds), workers
         )
@@ -131,28 +125,33 @@ class NativeRouteSolver:
             if result.strategy == ExactStrategy.SYSTEM_VISITS
             else f"contract selection ({result.fallback_reason})"
         )
-        return self._decode_search_result(start, result.search, detail)
+        return self._decode_search_result(result.search, SearchMethod.EXACT, detail)
 
     def _decode_search_result(
         self,
-        start: float,
         result: NativeSearchResult,
-        strategy: str = "single lane",
-        *,
-        method: SearchMethod = SearchMethod.EXACT,
+        method: SearchMethod,
+        strategy: str,
     ) -> RewardSearchResult:
         route = result.route
         candidate = self._verify(route) if route is not None else None
         if candidate and candidate.reward_units != result.reward:
             raise RuntimeError("native search disagrees with route replay")
+        # A negative native reward means no witness was found. Only exhaustion
+        # of all choices can convert that observation into infeasibility.
+        if not result.complete:
+            outcome = NativeOutcome.INTERRUPTED
+        elif result.reward < 0:
+            outcome = NativeOutcome.INFEASIBLE
+        else:
+            outcome = NativeOutcome.OPTIMAL
         return RewardSearchResult(
+            outcome=outcome,
             problem=self.problem,
             method=method,
             candidate=candidate,
-            upper_bound_units=result.reward if result.complete and result.reward >= 0 else None,
-            complete=result.complete,
+            upper_bound_units=result.reward if outcome is NativeOutcome.OPTIMAL else None,
             explored_states=result.explored_states,
-            wall_time_seconds=time.perf_counter() - start,
             strategy=strategy,
         )
 

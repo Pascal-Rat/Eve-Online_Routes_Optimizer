@@ -42,8 +42,9 @@ struct HalfKey {
 using Groups = std::map<HalfKey, std::vector<HalfPath>>;
 
 inline Crossings add(Crossings counts, const Crossings& more) {
-    for (int i = 0; i < maxCuts; ++i)
+    for (int i = 0; i < maxCuts; ++i) {
         counts[i] += more[i];
+    }
     return counts;
 }
 

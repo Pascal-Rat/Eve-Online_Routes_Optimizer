@@ -45,7 +45,9 @@ PYBIND11_MODULE(_native, module) {
              py::arg("rolling_collateral"), Release())
         .def_property_readonly("trip_flow_skip_reason",
                                [](const IndexedRouteProblem& p) -> std::optional<std::string> {
-                                   if (auto skip = tripFlowExclusion(p)) return skip->reason;
+                                   if (auto skip = tripFlowExclusion(p)) {
+                                       return skip->reason;
+                                   }
                                    return std::nullopt;
                                })
         .def("solve_single_lane", &IndexedRouteProblem::solveSingleLane, Release())

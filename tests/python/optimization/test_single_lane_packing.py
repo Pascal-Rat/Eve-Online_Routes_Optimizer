@@ -11,6 +11,7 @@ from ortools.sat.python import cp_model
 from eve_courier_optimizer.domain import ActiveShipment, CollateralMode, TravelTimeModel
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
 from eve_courier_optimizer.optimization.native_route_solver import NativeRouteSolver
+from eve_courier_optimizer.optimization.search_evidence import NativeOutcome
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from eve_courier_optimizer.verification.exhaustive_optimum import solve_exhaustively
@@ -37,7 +38,7 @@ def test_batches_match_exhaustive_optima_across_route_shapes(
             )
             for i in range(rng.randint(1, 7))
         )
-        c = replace(
+        limits = replace(
             constraints(now, horizon=rng.randint(20, 250)),
             start_system_id=rng.choice((1, 2, 3)),
             return_to_start=False,
@@ -47,27 +48,29 @@ def test_batches_match_exhaustive_optima_across_route_shapes(
             max_simultaneous_contracts=rng.choice((None, 1, 2)),
             travel=TravelTimeModel(10, rng.choice((0, 2, 5))),
         )
-        p = RouteProblem.from_snapshot(make_snapshot(now, *items), tiny_graph, c)
-        native = NativeRouteSolver(p, tiny_graph)
-        assert native is not None
+        problem = RouteProblem.from_snapshot(make_snapshot(now, *items), tiny_graph, limits)
+        native = NativeRouteSolver(problem, tiny_graph)
         answer = native.solve_single_lane(None, 2)
-        if not p.contracts:
+        if not problem.contracts:
             assert answer is None
             continue
-        assert answer is not None and answer.complete
-        assert (
-            answer.upper_bound_units
-            == answer.objective_units
-            == solve_exhaustively(p).objective_units
+        assert answer is not None and answer.outcome is NativeOutcome.OPTIMAL
+        assert answer.candidate is not None
+        assert answer.upper_bound_units == solve_exhaustively(problem).objective_units
+        simulation = answer.candidate.simulation
+        replay = simulate_and_verify(
+            problem, tiny_graph, simulation.visits, simulation.selected_contract_ids
         )
-        sim = simulate_and_verify(p, tiny_graph, answer.visits, answer.selected_contract_ids)
-        assert sim.report.valid and sim.total_reward_units == answer.objective_units
+        assert replay.report.valid
+        assert (
+            replay.total_reward_units == simulation.total_reward_units == answer.upper_bound_units
+        )
 
 
 def test_batch_guards_preserve_general_solver_cases(
     now: datetime, tiny_graph: UniverseGraph
 ) -> None:
-    p = RouteProblem.from_snapshot(
+    problem = RouteProblem.from_snapshot(
         make_snapshot(now, make_contract(now, 1, 101, 103)), tiny_graph, constraints(now)
     )
 
@@ -75,19 +78,19 @@ def test_batch_guards_preserve_general_solver_cases(
         engine = NativeRouteSolver(problem, tiny_graph)
         return engine.solve_single_lane(None, 1) is None
 
-    for c in (
-        replace(p.constraints, collateral_mode=CollateralMode.ROLLING),
-        replace(p.constraints, horizon_seconds=86_401),
-        replace(p.constraints, required_system_ids=frozenset({2})),
-        replace(p.constraints, return_to_start=False, finish_system_id=3, horizon_seconds=1),
+    for limits in (
+        replace(problem.constraints, collateral_mode=CollateralMode.ROLLING),
+        replace(problem.constraints, horizon_seconds=86_401),
+        replace(problem.constraints, required_system_ids=frozenset({2})),
+        replace(problem.constraints, return_to_start=False, finish_system_id=3, horizon_seconds=1),
     ):
         assert unsupported(
             RouteProblem.from_snapshot(
-                make_snapshot(now, make_contract(now, 1, 101, 103)), tiny_graph, c
+                make_snapshot(now, make_contract(now, 1, 101, 103)), tiny_graph, limits
             )
         )
-    active = ActiveShipment(p.contracts[0], now + timedelta(hours=1), picked=True)
-    assert unsupported(replace(p, contracts=(), active_shipments=(active,)))
+    active = ActiveShipment(problem.contracts[0], now + timedelta(hours=1), picked=True)
+    assert unsupported(replace(problem, contracts=(), active_shipments=(active,)))
     for items in (
         (make_contract(now, 1, 101, 101),),
         (make_contract(now, 1, 101, 103), make_contract(now, 2, 102, 103)),
@@ -95,10 +98,10 @@ def test_batch_guards_preserve_general_solver_cases(
         assert unsupported(
             RouteProblem.from_snapshot(make_snapshot(now, *items), tiny_graph, constraints(now))
         )
-    engine = NativeRouteSolver(p, tiny_graph)
-    assert engine is not None
+    engine = NativeRouteSolver(problem, tiny_graph)
     answer = engine.solve_single_lane(None, 0)
-    assert answer is not None and not answer.complete and answer.upper_bound_units is None
+    assert answer is not None and answer.outcome is NativeOutcome.INTERRUPTED
+    assert answer.upper_bound_units is None
     with pytest.raises(ValueError):
         engine.solve_single_lane(None, -1)
 
@@ -106,7 +109,7 @@ def test_batch_guards_preserve_general_solver_cases(
 def test_dense_batch_proof_avoids_full_event_model(
     now: datetime, tiny_graph: UniverseGraph, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    p = RouteProblem.from_snapshot(
+    problem = RouteProblem.from_snapshot(
         make_snapshot(
             now, *(make_contract(now, i, 101, 103, volume=40, reward=i) for i in range(1, 41))
         ),
@@ -119,7 +122,7 @@ def test_dense_batch_proof_avoids_full_event_model(
 
     monkeypatch.setattr("tests.oracle.pickup_delivery.PickupDeliveryModel", unexpected)
     result = RouteOptimizer(
-        p, tiny_graph, config=SolverConfig(minimize_finish_time_after_proof=False)
+        problem, tiny_graph, config=SolverConfig(minimize_finish_time_after_proof=False)
     ).solve()
     assert result.certificate.status.value == "proven_optimal"
     assert result.certificate.solver_status == "SINGLE_LANE_PACKING_OPTIMAL"

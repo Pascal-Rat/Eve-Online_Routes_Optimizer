@@ -25,7 +25,7 @@ from eve_courier_optimizer.eve.esi import EsiClient, utc_now
 from eve_courier_optimizer.eve.zkill import ZkillClient
 from eve_courier_optimizer.routing.candidates import CandidatePool
 from eve_courier_optimizer.routing.universe import UniverseGraph
-from eve_courier_optimizer.web import requests, responses
+from eve_courier_optimizer.web import requests
 from eve_courier_optimizer.web.contracts import (
     ExecutionResponse,
     OperationResponse,
@@ -110,7 +110,7 @@ class PlanningWorkspace:
         return self._state.trip
 
     @property
-    def plan(self) -> RoutePlan | None:
+    def proposed_plan(self) -> RoutePlan | None:
         return self._proposal.plan if self._proposal is not None else None
 
     @property
@@ -118,8 +118,8 @@ class PlanningWorkspace:
         return self._proposal.id if self._proposal is not None else None
 
     @property
-    def plan_payload(self) -> PlanPayload | None:
-        return self._view.plan_payload
+    def displayed_plan(self) -> PlanPayload | None:
+        return self._view.displayed_plan
 
     def _commit(
         self,
@@ -168,18 +168,12 @@ class PlanningWorkspace:
                 "the workspace changed while this operation ran; reload and retry"
             )
         if isinstance(result, CandidatePool):
-            return {
-                **responses.ranked_contracts(result, self.graph),
-                **self._transition_identity(),
-            }
+            return self._view.ranking(result, self._transition_identity())
         if isinstance(result, ScanObservation):
             if self.trip is not None:
                 raise ValueError("an execution session already exists; use Replan")
             self._commit(observation=result.snapshot, trip=self.trip, raw_plan=None)
-            return {
-                "snapshot": responses.snapshot_summary(self.snapshot, self.graph),
-                **self._transition_identity(),
-            }
+            return self._view.scan(self._transition_identity())
         return self._publish_proposal(result.plan, result.snapshot)
 
     @overload
@@ -194,12 +188,7 @@ class PlanningWorkspace:
 
     @overload
     def _operate(
-        self, operation: Literal[Operation.SOLVE], body: dict[str, object]
-    ) -> PlanResponse: ...
-
-    @overload
-    def _operate(
-        self, operation: Literal[Operation.REPLAN], body: dict[str, object]
+        self, operation: Literal[Operation.SOLVE, Operation.REPLAN], body: dict[str, object]
     ) -> PlanResponse: ...
 
     def _operate(self, operation: Operation, body: dict[str, object]) -> OperationResponse:
@@ -228,7 +217,8 @@ class PlanningWorkspace:
             self._transition_identity(),
             self.clock(),
             warnings=self._state.warnings,
-            can_apply=self.plan is not None and self.plan.result.certificate.feasibility_verified,
+            can_apply=self.proposed_plan is not None
+            and self.proposed_plan.result.certificate.feasibility_verified,
         )
 
     def region_matches(self, query: str) -> Suggestions:
@@ -278,17 +268,11 @@ class PlanningWorkspace:
         action = str(body.get("action", ""))
         raw_at = str(body.get("at", "now"))
         at = self.clock() if raw_at.casefold() == "now" else parse_esi_datetime(raw_at)
+        fields = requests.FormFields(body)
         if action == "route_system":
-            try:
-                system_id = int(str(body.get("system_id", "")))
-            except ValueError as error:
-                raise ValueError("system_id must be an integer") from error
-            state = self.trip.reach_system(system_id, at)
+            state = self.trip.reach_system(fields.integer("system_id"), at)
         elif action in {"pickup", "delivery"}:
-            try:
-                contract_id = int(str(body.get("contract_id", "")))
-            except ValueError as error:
-                raise ValueError("contract_id must be an integer") from error
+            contract_id = fields.integer("contract_id")
             if action == "pickup":
                 state = self.trip.pick_up(
                     self.snapshot,

@@ -29,9 +29,15 @@ std::variant<ItineraryBudget, Skip> itineraryBudget(const IndexedRouteProblem& p
 // Both native modules check this before reserving time or building a model.
 // CP-SAT reports objectives as doubles.
 inline std::optional<Skip> tripFlowExclusion(const IndexedRouteProblem& problem) {
-    if (problem.distance.size() > 256) return Skip{"system limit"};
-    if (problem.tasks.size() > 1024) return Skip{"task limit"};
-    if (problem.totalReward() >= (Amount{1} << 53)) return Skip{"objective precision"};
+    if (problem.distance.size() > 256) {
+        return Skip{"system limit"};
+    }
+    if (problem.tasks.size() > 1024) {
+        return Skip{"task limit"};
+    }
+    if (problem.totalReward() >= (Amount{1} << 53)) {
+        return Skip{"objective precision"};
+    }
     return std::nullopt;
 }
 } // namespace courier

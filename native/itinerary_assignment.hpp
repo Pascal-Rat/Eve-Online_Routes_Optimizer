@@ -10,7 +10,9 @@ struct BestRoute {
     std::uint64_t states = 0;
     Clock::time_point deadline;
     void countState() {
-        if (++states % 4096 == 0 && Clock::now() >= deadline) throw SearchTimeout{};
+        if (++states % 4096 == 0 && Clock::now() >= deadline) {
+            throw SearchTimeout{};
+        }
     }
 };
 

@@ -12,8 +12,9 @@ TripFlowModel::TripFlowModel(const IndexedRouteProblem& problem, Clock::time_poi
     std::vector<bool> inRoute(problem.tasks.size());
     if (incumbent) {
         for (int code : *incumbent) {
-            if (!code || code < -int(problem.tasks.size()) || code > int(problem.tasks.size()))
+            if (!code || code < -int(problem.tasks.size()) || code > int(problem.tasks.size())) {
                 throw std::invalid_argument("invalid incumbent visit");
+            }
             int i = std::abs(code) - 1;
             inRoute[i] = true;
         }
@@ -24,16 +25,28 @@ TripFlowModel::TripFlowModel(const IndexedRouteProblem& problem, Clock::time_poi
         const auto& job = problem.tasks[i];
         auto choice = i < problem.mandatoryCount ? model.TrueVar() : model.NewBoolVar();
         selected.push_back(choice);
-        if (job.kind == TaskKind::Waypoint) continue;
-        if (incumbent && i >= problem.mandatoryCount) model.AddHint(choice, inRoute[i]);
-        if (inRoute[i]) rewardFloor += job.reward;
+        if (job.kind == TaskKind::Waypoint) {
+            continue;
+        }
+        if (incumbent && i >= problem.mandatoryCount) {
+            model.AddHint(choice, inRoute[i]);
+        }
+        if (inRoute[i]) {
+            rewardFloor += job.reward;
+        }
         reward += job.reward * choice;
         serviceSeconds +=
             (job.kind == TaskKind::Aboard ? 1LL : 2LL) * problem.serviceSeconds * choice;
-        if (!problem.rollingCollateral) collateral += job.collateral * choice;
+        if (!problem.rollingCollateral) {
+            collateral += job.collateral * choice;
+        }
     }
-    if (!problem.rollingCollateral) model.AddLessOrEqual(collateral, problem.collateralBudget);
-    if (incumbent) model.AddGreaterOrEqual(reward, rewardFloor);
+    if (!problem.rollingCollateral) {
+        model.AddLessOrEqual(collateral, problem.collateralBudget);
+    }
+    if (incumbent) {
+        model.AddGreaterOrEqual(reward, rewardFloor);
+    }
     model.Maximize(reward);
 }
 
@@ -44,24 +57,33 @@ TripFlowBound computeTripFlowBound(const IndexedRouteProblem& problem,
     auto deadline = searchDeadline(seconds);
     TripFlowBound result;
     result.systems = int(problem.distance.size());
-    if (tripFlowExclusion(problem) || Clock::now() >= deadline) return result;
+    if (tripFlowExclusion(problem) || Clock::now() >= deadline) {
+        return result;
+    }
     const Amount total = problem.totalReward();
     TripFlowModel flow(problem, deadline, incumbent);
     // A verified failed selection remains impossible with any extra jobs.
     for (const auto& group : infeasibleSelections) {
         std::vector<sat::BoolVar> omitted;
         for (int i : group) {
-            if (i < problem.mandatoryCount || i >= int(problem.tasks.size()))
+            if (i < problem.mandatoryCount || i >= int(problem.tasks.size())) {
                 throw std::invalid_argument("invalid rejected job");
+            }
             omitted.push_back(flow.selected[i].Not());
         }
-        if (!omitted.empty()) flow.model.AddBoolOr(omitted);
+        if (!omitted.empty()) {
+            flow.model.AddBoolOr(omitted);
+        }
     }
     flow.addContractConflicts(result);
-    if (Clock::now() >= deadline) return result;
+    if (Clock::now() >= deadline) {
+        return result;
+    }
     flow.addTripConstraints();
     double remaining = std::chrono::duration<double>(deadline - Clock::now()).count();
-    if (remaining <= 0) return result;
+    if (remaining <= 0) {
+        return result;
+    }
     sat::SatParameters params;
     params.set_max_time_in_seconds(remaining);
     params.set_num_search_workers(workers);
@@ -71,26 +93,31 @@ TripFlowBound computeTripFlowBound(const IndexedRouteProblem& problem,
     params.set_log_to_stdout(false);
     sat::Model solver;
     solver.Add(sat::NewSatParameters(params));
-    if (log)
+    if (log) {
         solver.GetOrCreate<operations_research::SolverLogger>()->AddInfoLoggingCallback(
             [](const std::string& message) { std::cerr << message << '\n'; });
+    }
     // UNKNOWN can have a default zero even before a single bound was proved.
     solver.Add(sat::NewBestBoundCallback([&](double value) {
-        if (std::isfinite(value) && value >= 0 && value <= double(total))
+        if (std::isfinite(value) && value >= 0 && value <= double(total)) {
             result.ceiling = Amount(std::ceil(value));
+        }
     }));
     auto answer = sat::SolveCpModel(flow.model.Build(), &solver);
     result.seconds = answer.wall_time();
     result.branches = answer.num_branches();
     result.conflicts = answer.num_conflicts();
     result.status = sat::CpSolverStatus_Name(answer.status());
-    if (answer.status() == sat::CpSolverStatus::MODEL_INVALID)
+    if (answer.status() == sat::CpSolverStatus::MODEL_INVALID) {
         throw std::invalid_argument("Invalid system tour: " + answer.solution_info());
+    }
     if (answer.status() == sat::CpSolverStatus::OPTIMAL ||
         answer.status() == sat::CpSolverStatus::FEASIBLE) {
-        for (int i = problem.mandatoryCount; i < int(problem.tasks.size()); ++i)
-            if (sat::SolutionBooleanValue(answer, flow.selected[i]))
+        for (int i = problem.mandatoryCount; i < int(problem.tasks.size()); ++i) {
+            if (sat::SolutionBooleanValue(answer, flow.selected[i])) {
                 result.proposedTaskIndices.push_back(i);
+            }
+        }
         Amount value = sat::SolutionIntegerValue(answer, flow.reward);
         result.ceiling = answer.status() == sat::CpSolverStatus::OPTIMAL
                              ? value

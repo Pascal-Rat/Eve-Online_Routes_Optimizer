@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from eve_courier_optimizer.domain import SolverStatus
+from eve_courier_optimizer.domain import ProofStatus
 from eve_courier_optimizer.optimization.search_evidence import (
     CollateralBound,
+    NativeOutcome,
     RewardSearchResult,
     SearchMethod,
     TripFlowResult,
@@ -21,7 +22,8 @@ class RewardSearchState:
     def __init__(self, problem: RouteProblem, initial: VerifiedRoute | None = None) -> None:
         self._problem = problem
         self._incumbent: VerifiedRoute | None = None
-        self._upper_bound: int | None = problem.committed_reward_units + sum(
+        self._status = ProofStatus.UNKNOWN
+        self._ceiling = problem.committed_reward_units + sum(
             job.reward_units for job in problem.contracts
         )
         self._method = SearchMethod.TOTAL_REWARD
@@ -42,7 +44,7 @@ class RewardSearchState:
 
     @property
     def upper_bound_units(self) -> int | None:
-        return self._upper_bound
+        return None if self.proven_infeasible else self._ceiling
 
     @property
     def method(self) -> SearchMethod:
@@ -57,46 +59,20 @@ class RewardSearchState:
         return self._reference_verified
 
     @property
+    def status(self) -> ProofStatus:
+        return self._status
+
+    @property
     def proven_infeasible(self) -> bool:
-        # The total reward ceiling exists until infeasibility is proven.
-        return self._upper_bound is None
+        return self.status is ProofStatus.PROVEN_INFEASIBLE
 
     @property
     def reward_proven(self) -> bool:
-        return self.incumbent is not None and self.incumbent.reward_units == self._upper_bound
+        return self.status is ProofStatus.PROVEN_OPTIMAL
 
     @property
     def finished(self) -> bool:
         return self.proven_infeasible or self.reward_proven
-
-    @property
-    def solver_status(self) -> SolverStatus:
-        if self.method is SearchMethod.TRIP_FLOW:
-            if self.proven_infeasible:
-                return SolverStatus.TRIP_FLOW_INFEASIBLE
-            return (
-                SolverStatus.TRIP_FLOW_BOUND_MATCHED
-                if self.reward_proven
-                else SolverStatus.TRIP_FLOW_BOUND
-            )
-        if self.proven_infeasible:
-            return (
-                SolverStatus.SINGLE_LANE_PACKING_INFEASIBLE
-                if self.method is SearchMethod.SINGLE_LANE_PACKING
-                else SolverStatus.NATIVE_INFEASIBLE
-            )
-        if not self.reward_proven:
-            return (
-                SolverStatus.NATIVE_LIMIT
-                if self.method in (SearchMethod.EXACT, SearchMethod.SINGLE_LANE_PACKING)
-                else SolverStatus.TIME_LIMIT
-            )
-        return {
-            SearchMethod.TOTAL_REWARD: SolverStatus.TRIVIAL_BOUND_MATCHED,
-            SearchMethod.COLLATERAL: SolverStatus.NATIVE_COLLATERAL_OPTIMAL,
-            SearchMethod.SINGLE_LANE_PACKING: SolverStatus.SINGLE_LANE_PACKING_OPTIMAL,
-            SearchMethod.EXACT: SolverStatus.NATIVE_OPTIMAL,
-        }[self.method]
 
     def _require_origin(self, problem: RouteProblem) -> None:
         if problem != self.problem:
@@ -105,15 +81,15 @@ class RewardSearchState:
     def _accept_infeasibility(self, method: SearchMethod) -> None:
         if self.incumbent:
             raise RuntimeError("infeasibility contradicts a verified incumbent")
-        self._upper_bound = None
+        self._status = ProofStatus.PROVEN_INFEASIBLE
         self._method = method
 
     def _update(
         self, method: SearchMethod, bound: int | None, candidate: VerifiedRoute | None = None
     ) -> None:
-        if self._upper_bound is None:
+        if self.proven_infeasible:
             raise RuntimeError("cannot update an infeasible search")
-        ceiling = self._upper_bound if bound is None else min(bound, self._upper_bound)
+        ceiling = self._ceiling if bound is None else min(bound, self._ceiling)
         best = self.incumbent
         if candidate is not None:
             candidate.require_problem(self.problem)
@@ -121,8 +97,14 @@ class RewardSearchState:
                 best = candidate
         if ceiling < 0 or (best and best.reward_units > ceiling):
             raise RuntimeError("reward bound contradicts a verified incumbent")
+        if best is not None:
+            self._status = (
+                ProofStatus.PROVEN_OPTIMAL
+                if best.reward_units == ceiling
+                else ProofStatus.FEASIBLE_NOT_PROVEN
+            )
         self._incumbent = best
-        self._upper_bound = ceiling
+        self._ceiling = ceiling
         self._method = method
 
     def consider_route(self, candidate: VerifiedRoute) -> None:
@@ -134,13 +116,14 @@ class RewardSearchState:
 
     def apply_native(self, result: RewardSearchResult) -> None:
         self._require_origin(result.problem)
-        method = result.method
-        if result.complete and result.upper_bound_units is None:
-            if result.objective_units is not None:
-                raise RuntimeError("infeasible search returned a route")
-            self._accept_infeasibility(method)
+        if result.outcome is NativeOutcome.INFEASIBLE:
+            self._accept_infeasibility(result.method)
             return
-        self._update(method, result.upper_bound_units, result.candidate)
+        if result.outcome is NativeOutcome.OPTIMAL:
+            route = result.candidate or self.incumbent
+            if route is None or route.reward_units != result.upper_bound_units:
+                raise RuntimeError("native optimum requires a matching verified route")
+        self._update(result.method, result.upper_bound_units, result.candidate)
 
     def apply_trip_flow(self, result: TripFlowResult) -> None:
         self._require_origin(result.problem)
@@ -155,9 +138,9 @@ class RewardSearchState:
         if not reference.complete:
             return
         objective = reference.objective_units
-        if not self.reward_proven or objective != self._upper_bound:
+        if not self.reward_proven or objective != self._ceiling:
             raise RuntimeError(
                 "Reward optimum disagrees with independent exhaustive reference solver: "
-                f"{self._upper_bound} != {objective}"
+                f"{self._ceiling} != {objective}"
             )
         self._reference_verified = True

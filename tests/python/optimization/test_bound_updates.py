@@ -15,6 +15,13 @@ from ortools.sat.python import cp_model
 from eve_courier_optimizer.domain import ProofStatus
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
 from eve_courier_optimizer.optimization.native_route_solver import NativeRouteSolver
+from eve_courier_optimizer.optimization.search_evidence import (
+    NativeOutcome,
+    RewardSearchResult,
+    SearchMethod,
+    TripFlowResult,
+    TripFlowStatus,
+)
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from tests.oracle.reward import RewardBoundRecorder
@@ -76,18 +83,20 @@ def test_interrupted_tour_keeps_only_explicit_bounds(
     ceiling: int | None,
     expected: int,
 ) -> None:
-    p = RouteProblem.from_snapshot(
+    problem = RouteProblem.from_snapshot(
         make_snapshot(
             now, *(make_contract(now, i, 101, 103, collateral=60, reward=100) for i in range(1, 21))
         ),
         tiny_graph,
         constraints(now, collateral=100),
     )
-    monkeypatch.setattr(RouteOptimizer, "_run_reward_search", Mock())
-    from eve_courier_optimizer.optimization.search_evidence import TripFlowResult, TripFlowStatus
 
+    interrupted = RewardSearchResult(
+        problem, NativeOutcome.INTERRUPTED, method=SearchMethod.SINGLE_LANE_PACKING
+    )
+    monkeypatch.setattr(NativeRouteSolver, "solve_single_lane", Mock(return_value=interrupted))
     result = TripFlowResult(
-        problem=p,
+        problem=problem,
         status=TripFlowStatus.UNKNOWN,
         upper_bound_units=ceiling,
         proposed_contract_ids=(),
@@ -99,7 +108,7 @@ def test_interrupted_tour_keeps_only_explicit_bounds(
         wall_time_seconds=0.01,
     )
     monkeypatch.setattr(NativeRouteSolver, "compute_trip_flow_bound", Mock(return_value=result))
-    plan = RouteOptimizer(p, tiny_graph, config=SolverConfig(max_time_seconds=0.2)).solve()
+    plan = RouteOptimizer(problem, tiny_graph, config=SolverConfig(max_time_seconds=0.2)).solve()
     assert plan.certificate.feasibility_verified
     assert plan.total_reward_units == 100 and plan.certificate.best_bound_units == expected
     assert plan.certificate.trip_flow_status == "UNKNOWN"

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from eve_courier_optimizer import __version__
-from eve_courier_optimizer.domain import OptimalityCertificate, ProofStatus, SolveResult
+from eve_courier_optimizer.domain import OptimalityCertificate, SolveResult, SolverStatus
 from eve_courier_optimizer.optimization.reward_search import RewardSearchState
 from eve_courier_optimizer.optimization.search_evidence import SearchMethod
 from eve_courier_optimizer.routing.route_problem import RouteProblem
@@ -28,6 +28,30 @@ def optimality_claim(problem: RouteProblem) -> str:
     )
 
 
+def _solver_status(search: RewardSearchState) -> SolverStatus:
+    """Translate the mathematical outcome and the last contributing method for reporting."""
+    method = search.method
+    if search.proven_infeasible:
+        return {
+            SearchMethod.EXACT: SolverStatus.NATIVE_INFEASIBLE,
+            SearchMethod.SINGLE_LANE_PACKING: SolverStatus.SINGLE_LANE_PACKING_INFEASIBLE,
+            SearchMethod.TRIP_FLOW: SolverStatus.TRIP_FLOW_INFEASIBLE,
+        }[method]
+    if search.reward_proven:
+        return {
+            SearchMethod.TOTAL_REWARD: SolverStatus.TRIVIAL_BOUND_MATCHED,
+            SearchMethod.COLLATERAL: SolverStatus.NATIVE_COLLATERAL_OPTIMAL,
+            SearchMethod.SINGLE_LANE_PACKING: SolverStatus.SINGLE_LANE_PACKING_OPTIMAL,
+            SearchMethod.EXACT: SolverStatus.NATIVE_OPTIMAL,
+            SearchMethod.TRIP_FLOW: SolverStatus.TRIP_FLOW_BOUND_MATCHED,
+        }[method]
+    if method is SearchMethod.TRIP_FLOW:
+        return SolverStatus.TRIP_FLOW_BOUND
+    if method in (SearchMethod.EXACT, SearchMethod.SINGLE_LANE_PACKING):
+        return SolverStatus.NATIVE_LIMIT
+    return SolverStatus.TIME_LIMIT
+
+
 def build_solve_result(
     search: RewardSearchState, *, wall_time_seconds: float = 0.0, native_search_seconds: float = 0.0
 ) -> SolveResult:
@@ -38,14 +62,6 @@ def build_solve_result(
     if objective is not None and (search.proven_infeasible or bound is None or bound < objective):
         raise RuntimeError("proof contradicts the independently verified route")
     gap = bound - objective if bound is not None and objective is not None else None
-    if search.proven_infeasible:
-        status = ProofStatus.PROVEN_INFEASIBLE
-    elif gap == 0:
-        status = ProofStatus.PROVEN_OPTIMAL
-    elif simulation is not None:
-        status = ProofStatus.FEASIBLE_NOT_PROVEN
-    else:
-        status = ProofStatus.UNKNOWN
     trip_flow = search.trip_flow_bound
     solver_name = "Native courier search"
     solver_version = __version__
@@ -58,8 +74,8 @@ def build_solve_result(
         solver_version = version
     trip_flow_seconds = trip_flow.wall_time_seconds if trip_flow else 0.0
     certificate = OptimalityCertificate(
-        status=status,
-        solver_status=search.solver_status,
+        status=search.status,
+        solver_status=_solver_status(search),
         objective_units=objective,
         best_bound_units=bound,
         absolute_gap_units=gap,

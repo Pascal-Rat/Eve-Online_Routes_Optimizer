@@ -18,6 +18,12 @@ from eve_courier_optimizer.domain import (
     TravelTimeModel,
 )
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
+from eve_courier_optimizer.optimization.native_route_solver import NativeRouteSolver
+from eve_courier_optimizer.optimization.search_evidence import (
+    NativeOutcome,
+    RewardSearchResult,
+    SearchMethod,
+)
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from eve_courier_optimizer.verification.exhaustive_optimum import solve_exhaustively
@@ -151,7 +157,6 @@ def test_dense_exact_solve_records_and_uses_bound_strengthening(
     tiny_graph: UniverseGraph,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(RouteOptimizer, "_run_reward_search", Mock())
     # Exercise the trip flow certificate. Single-lane proofs have separate coverage.
     contracts = tuple(
         make_contract(now, contract_id, 101, 103, volume=1, collateral=1, reward=100)
@@ -163,6 +168,10 @@ def test_dense_exact_solve_records_and_uses_bound_strengthening(
         constraints(now, horizon=100, collateral=19),
     )
 
+    interrupted = RewardSearchResult(
+        problem, NativeOutcome.INTERRUPTED, method=SearchMethod.SINGLE_LANE_PACKING
+    )
+    monkeypatch.setattr(NativeRouteSolver, "solve_single_lane", Mock(return_value=interrupted))
     result = RouteOptimizer(
         problem,
         tiny_graph,

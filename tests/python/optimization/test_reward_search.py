@@ -4,9 +4,15 @@ import pytest
 
 from eve_courier_optimizer.application.plan_file import solve_result_to_dict
 from eve_courier_optimizer.application.planner import RoutePlan
+from eve_courier_optimizer.domain import ProofStatus
 from eve_courier_optimizer.optimization import RouteOptimizer
 from eve_courier_optimizer.optimization.native_route_solver import NativeRouteSolver
 from eve_courier_optimizer.optimization.reward_search import RewardSearchState
+from eve_courier_optimizer.optimization.search_evidence import (
+    CollateralBound,
+    NativeOutcome,
+    RewardSearchResult,
+)
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from eve_courier_optimizer.verification.exhaustive_optimum import solve_exhaustively
@@ -52,11 +58,6 @@ def test_restricted_proof_cannot_be_promoted_to_full_pool(
 def test_contradictions_are_rejected_before_mutating_search(
     now: datetime, tiny_graph: UniverseGraph
 ) -> None:
-    from eve_courier_optimizer.optimization.search_evidence import (
-        CollateralBound,
-        RewardSearchResult,
-    )
-
     problem = RouteProblem.from_snapshot(
         make_snapshot(now, make_contract(now, 1, 101, 102, reward=100)),
         tiny_graph,
@@ -69,7 +70,7 @@ def test_contradictions_are_rejected_before_mutating_search(
     with pytest.raises(RuntimeError, match="contradicts"):
         state.apply_collateral(CollateralBound(problem, 99, ()))
     with pytest.raises(RuntimeError, match="contradicts"):
-        state.apply_native(RewardSearchResult(problem, None, None, True, 1, 0))
+        state.apply_native(RewardSearchResult(problem, NativeOutcome.INFEASIBLE))
     assert state.incumbent is route and state.upper_bound_units == 100
     assert state.reward_proven
     empty = RewardSearchState(problem)
@@ -77,3 +78,81 @@ def test_contradictions_are_rejected_before_mutating_search(
     with pytest.raises(RuntimeError, match="contradicts"):
         empty.consider_route(route)
     assert empty.incumbent is None and empty.upper_bound_units == 99
+
+
+def test_missing_ceiling_alone_never_proves_infeasibility(
+    now: datetime, tiny_graph: UniverseGraph
+) -> None:
+    problem = RouteProblem.from_snapshot(
+        make_snapshot(now, make_contract(now, 1, 101, 102, reward=100)),
+        tiny_graph,
+        reward_constraints(now),
+    )
+    search = RewardSearchState(problem)
+    search.apply_native(RewardSearchResult(problem, NativeOutcome.INTERRUPTED))
+    interrupted_status = search.status
+    assert interrupted_status is ProofStatus.UNKNOWN
+    assert search.upper_bound_units == 100
+    search.apply_native(RewardSearchResult(problem, NativeOutcome.INFEASIBLE))
+    assert search.status is ProofStatus.PROVEN_INFEASIBLE
+    assert search.upper_bound_units is None
+
+
+def test_native_proof_can_certify_an_existing_route_without_returning_it(
+    now: datetime, tiny_graph: UniverseGraph
+) -> None:
+    problem = RouteProblem.from_snapshot(
+        make_snapshot(
+            now,
+            make_contract(now, 1, 101, 102, collateral=60),
+            make_contract(now, 2, 101, 102, collateral=60),
+        ),
+        tiny_graph,
+        reward_constraints(now, collateral=100),
+    )
+    route = NativeRouteSolver(problem, tiny_graph).build_initial_route()
+    assert route is not None
+    state = RewardSearchState(problem, route)
+    initial_status = state.status
+    assert initial_status is ProofStatus.FEASIBLE_NOT_PROVEN
+    state.apply_native(
+        RewardSearchResult(problem, NativeOutcome.OPTIMAL, upper_bound_units=route.reward_units)
+    )
+    assert state.status is ProofStatus.PROVEN_OPTIMAL
+    assert state.incumbent is route
+
+
+@pytest.mark.parametrize(
+    ("outcome", "ceiling"),
+    [
+        (NativeOutcome.INTERRUPTED, 100),
+        (NativeOutcome.INFEASIBLE, 0),
+        (NativeOutcome.OPTIMAL, None),
+    ],
+    ids=["timeout-with-proof", "infeasible-with-reward", "optimum-without-reward"],
+)
+def test_native_outcome_must_agree_with_ceiling(
+    now: datetime, tiny_graph: UniverseGraph, outcome: NativeOutcome, ceiling: int | None
+) -> None:
+    problem = RouteProblem.from_snapshot(
+        make_snapshot(now, make_contract(now, 1, 101, 102, reward=100)),
+        tiny_graph,
+        reward_constraints(now),
+    )
+    with pytest.raises(ValueError, match="certifies a reward ceiling"):
+        RewardSearchResult(problem, outcome, upper_bound_units=ceiling)
+
+
+def test_optimal_reward_needs_a_matching_replayed_route(
+    now: datetime, tiny_graph: UniverseGraph
+) -> None:
+    problem = RouteProblem.from_snapshot(
+        make_snapshot(now, make_contract(now, 1, 101, 102, reward=100)),
+        tiny_graph,
+        reward_constraints(now),
+    )
+    search = RewardSearchState(problem)
+    unsupported = RewardSearchResult(problem, NativeOutcome.OPTIMAL, upper_bound_units=100)
+    with pytest.raises(RuntimeError, match="matching verified route"):
+        search.apply_native(unsupported)
+    assert search.status is ProofStatus.UNKNOWN

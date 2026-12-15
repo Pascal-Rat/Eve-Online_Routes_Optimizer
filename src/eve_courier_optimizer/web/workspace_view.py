@@ -9,11 +9,14 @@ from eve_courier_optimizer.application.plan_contract import PlanPayload
 from eve_courier_optimizer.application.trip_file import trip_to_dict
 from eve_courier_optimizer.domain import ContractSnapshot
 from eve_courier_optimizer.eve.snapshot_file import snapshot_to_dict
+from eve_courier_optimizer.routing.candidates import CandidatePool
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from eve_courier_optimizer.web import responses
 from eve_courier_optimizer.web.contracts import (
     ExecutionResponse,
     PlanResponse,
+    RankResponse,
+    ScanResponse,
     StatusResponse,
     Suggestion,
     Suggestions,
@@ -46,7 +49,7 @@ class WorkspaceView:
         )
 
     @property
-    def plan_payload(self) -> PlanPayload | None:
+    def displayed_plan(self) -> PlanPayload | None:
         return deepcopy(self._decorated)
 
     def _decorate(self) -> PlanPayload | None:
@@ -71,15 +74,21 @@ class WorkspaceView:
             return trip_to_dict(self.trip)
         return None
 
+    def ranking(self, pool: CandidatePool, identity: TransitionIdentity) -> RankResponse:
+        return {**responses.ranked_contracts(pool, self.graph), **identity}
+
+    def scan(self, identity: TransitionIdentity) -> ScanResponse:
+        return {"snapshot": responses.snapshot_summary(self.snapshot, self.graph), **identity}
+
     def execution(self, identity: TransitionIdentity, now: datetime) -> ExecutionResponse:
         return {
             "execution": responses.trip_response(self.trip, self.graph, now),
-            "plan": self.plan_payload,
+            "plan": self.displayed_plan,
             **identity,
         }
 
     def proposal(self, identity: TransitionIdentity, now: datetime) -> PlanResponse:
-        displayed = self.plan_payload
+        displayed = self.displayed_plan
         assert displayed is not None
         return {
             "snapshot": responses.snapshot_summary(self.snapshot, self.graph),
@@ -110,7 +119,7 @@ class WorkspaceView:
                 "npc_stations": len(self.graph.station_systems),
             },
             "snapshot": responses.snapshot_summary(self.snapshot, self.graph),
-            "plan": self.plan_payload,
+            "plan": self.displayed_plan,
             "execution": responses.trip_response(self.trip, self.graph, now),
             "plan_armable": can_apply,
             "artifacts": {

@@ -20,10 +20,10 @@ class SolveBudget:
         """Leave at least three quarters of the remaining budget for proof."""
         return min(self.deadline, time.perf_counter() + self.remaining() / 4)
 
-    def exact_search_seconds(self, relaxation_limit: float) -> float:
+    def exact_search_seconds(self, trip_flow_limit: float) -> float:
         """Make one exact pass, reserving at most half for a fallback bound."""
         left = self.remaining()
-        return left - min(left / 2, relaxation_limit)
+        return left - min(left / 2, trip_flow_limit)
 
     def expired(self) -> bool:
         return self.remaining() <= 0

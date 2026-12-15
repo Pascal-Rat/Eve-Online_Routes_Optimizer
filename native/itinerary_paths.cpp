@@ -11,21 +11,30 @@ struct Edge {
 // legs for free. Visiting in transit incurs no pickup or delivery time.
 std::vector<std::vector<Edge>> elementaryLegs(const JumpMatrix& distance,
                                               std::span<const WeightedPartition> cuts) {
-    int n = int(distance.size());
-    std::vector<std::vector<Edge>> edges(n);
-    for (int u = 0; u < n; ++u)
-        for (int v = 0; v < n; ++v) {
-            if (u == v) continue;
+    int systemCount = int(distance.size());
+    std::vector<std::vector<Edge>> edges(systemCount);
+    for (int from = 0; from < systemCount; ++from) {
+        for (int to = 0; to < systemCount; ++to) {
+            if (from == to) {
+                continue;
+            }
             bool direct = true;
-            for (int k = 0; k < n; ++k)
-                if (k != u && k != v && distance[u][v] == distance[u][k] + distance[k][v])
+            for (int via = 0; via < systemCount; ++via) {
+                if (via != from && via != to &&
+                    distance[from][to] == distance[from][via] + distance[via][to]) {
                     direct = false;
-            if (!direct) continue;
-            Edge edge{v, distance[u][v], {}};
-            for (int i = 0; i < int(cuts.size()); ++i)
-                edge.crossings[i] = cuts[i].sideOf(u) != cuts[i].sideOf(v);
-            edges[u].push_back(edge);
+                }
+            }
+            if (!direct) {
+                continue;
+            }
+            Edge edge{to, distance[from][to], {}};
+            for (int cut = 0; cut < int(cuts.size()); ++cut) {
+                edge.crossings[cut] = cuts[cut].sideOf(from) != cuts[cut].sideOf(to);
+            }
+            edges[from].push_back(edge);
         }
+    }
     return edges;
 }
 
@@ -42,36 +51,52 @@ bool enumerateHalves(Groups& groups, const IndexedRouteProblem& problem, const E
     midpoint[0] = true;
     for (int step = 0; step < legs / 2; ++step) {
         std::array<bool, maxSystems> reachable{};
-        for (int u = 0; u < int(edges.size()); ++u)
-            if (midpoint[u])
-                for (const auto& edge : edges[u])
+        for (int system = 0; system < int(edges.size()); ++system) {
+            if (midpoint[system]) {
+                for (const auto& edge : edges[system]) {
                     reachable[edge.to] = true;
+                }
+            }
+        }
         midpoint = reachable;
     }
     HalfPath path{};
     std::size_t stored = 0;
     auto extend = [&](auto& self, HalfKey key, ReachableJobs forward,
                       ReachableJobs backward) -> bool {
-        const int u = key.system, i = key.legs;
-        if (key.jumps + problem.distance[u][0] > jumps) return true;
-        if (i > legs / 2 && !midpoint[u]) return true;
-        if (++stored % 1024 == 0 && Clock::now() >= deadline) throw SearchTimeout{};
+        const int system = key.system, depth = key.legs;
+        // Even a direct return to the depot must fit the remaining jump budget.
+        if (key.jumps + problem.distance[system][0] > jumps) {
+            return true;
+        }
+        if (depth > legs / 2 && !midpoint[system]) {
+            return true;
+        }
+        if (++stored % 1024 == 0 && Clock::now() >= deadline) {
+            throw SearchTimeout{};
+        }
         // A memory safeguard for the path index. Fall back to the streaming
         // manifest search without removing jobs or shortening the horizon.
-        if (stored * sizeof(HalfPath) > indexBudget) return false;
-        path.system[i] = std::uint8_t(u);
-        forward.visit(jobs.pickup[u], jobs.delivery[u]);
-        backward.visit(jobs.delivery[u], jobs.pickup[u]);
+        if (stored * sizeof(HalfPath) > indexBudget) {
+            return false;
+        }
+        path.system[depth] = std::uint8_t(system);
+        forward.visit(jobs.pickup[system], jobs.delivery[system]);
+        backward.visit(jobs.delivery[system], jobs.pickup[system]);
         path.forward = forward;
         path.backward = backward;
         groups[key].push_back(path);
-        if (i == (legs + 1) / 2) return true;
-        path.before[i] = forward.served;
-        path.after[i] = backward.served;
-        for (const auto& edge : edges[u]) {
-            HalfKey next{edge.to, i + 1, key.jumps + edge.jumps,
+        if (depth == (legs + 1) / 2) {
+            return true;
+        }
+        path.before[depth] = forward.served;
+        path.after[depth] = backward.served;
+        for (const auto& edge : edges[system]) {
+            HalfKey next{edge.to, depth + 1, key.jumps + edge.jumps,
                          add(key.crossings, edge.crossings)};
-            if (!self(self, next, forward, backward)) return false;
+            if (!self(self, next, forward, backward)) {
+                return false;
+            }
         }
         return true;
     };

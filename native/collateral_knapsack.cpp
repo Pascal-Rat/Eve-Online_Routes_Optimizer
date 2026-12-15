@@ -6,13 +6,17 @@ namespace courier {
 std::optional<CollateralBound> IndexedRouteProblem::computeCollateralBound(double seconds) const {
     auto deadline = searchDeadline(seconds);
     auto table = walletTable(*this);
-    if (!table) return std::nullopt;
+    if (!table) {
+        return std::nullopt;
+    }
     const auto [collateralUnit, walletUnits] = *table;
     const int count = int(tasks.size()) - mandatoryCount;
     std::vector<Amount> bestReward(walletUnits + 1, committedReward);
     std::vector<bool> takeContract(std::size_t(count) * (walletUnits + 1));
     for (int i = 0; i < count; ++i) {
-        if (Clock::now() >= deadline) return std::nullopt;
+        if (Clock::now() >= deadline) {
+            return std::nullopt;
+        }
         const auto& job = tasks[mandatoryCount + i];
         Amount cost = job.collateral / collateralUnit;
         for (int balance = walletUnits; balance >= cost; --balance) {

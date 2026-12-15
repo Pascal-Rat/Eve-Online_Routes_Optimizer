@@ -53,10 +53,10 @@ def test_acceptance_is_bound_to_exact_proposal_even_when_the_problem_is_identica
     planned: PlanningWorkspace,
 ) -> None:
     reviewed = proposal_input(planned, {"confirm_locked_acceptance": True})
-    first_plan = planned.plan
+    first_plan = planned.proposed_plan
     planned.solve(planning_payload())
-    assert planned.plan is not None and first_plan is not None
-    assert planned.plan.problem == first_plan.problem
+    assert planned.proposed_plan is not None and first_plan is not None
+    assert planned.proposed_plan.problem == first_plan.problem
     assert planned.proposal_id != reviewed["proposal_id"]
     before = planned.store.path.read_bytes()
     with pytest.raises(WorkspaceConflict):
@@ -183,7 +183,7 @@ def test_corrupt_legacy_plan_does_not_hide_an_authoritative_trip(
     restored = PlanningWorkspace(planned.graph, EsiClient(), legacy)
     assert restored.trip == planned.trip
     assert restored.status()["warnings"]
-    assert restored.plan_payload is None
+    assert restored.displayed_plan is None
     assert (legacy / "plan.json").read_text() == raw
 
 
@@ -343,7 +343,7 @@ def test_recording_progress_restores_applied_route_and_discards_the_preview(
     assert planned.artifact("plan.json") != original
     response = planned.record_action({"action": "pickup", "contract_id": 9001})
     assert response["proposal_id"] is None
-    assert response.get("plan") == planned.plan_payload
+    assert response.get("plan") == planned.displayed_plan
     assert planned.artifact("plan.json") == original
 
 
@@ -355,6 +355,6 @@ def test_legacy_workspace_preserves_trip_but_cannot_promote_an_ambiguous_route(
     payload["schema_version"] = 1
     planned.store.path.write_text(json.dumps(payload))
     restored = PlanningWorkspace(planned.graph, planned.esi, planned.workspace, clock=planned.clock)
-    assert restored.status()["warnings"] and restored.plan_payload is None
+    assert restored.status()["warnings"] and restored.displayed_plan is None
     assert restored.trip == planned.trip
     restored.record_action({"action": "pickup", "contract_id": 9001})

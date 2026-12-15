@@ -16,7 +16,7 @@ import eve_courier_optimizer.cli.commands as cli_module
 import eve_courier_optimizer.web.server as webapp_module
 from eve_courier_optimizer.application.file_lock import WorkspaceConflict
 from eve_courier_optimizer.cli import main
-from eve_courier_optimizer.domain import GateEvidence, GateThreatEvent, SolveResult, ThreatCategory
+from eve_courier_optimizer.domain import GateEvidence, GateThreatEvent, ThreatCategory
 from eve_courier_optimizer.eve.esi import EsiClient, EsiError
 from eve_courier_optimizer.eve.http import RequestBudget
 from eve_courier_optimizer.eve.zkill import ZkillClient
@@ -213,9 +213,8 @@ def test_web_validation_errors_are_explicit(tiny_graph: UniverseGraph, tmp_path:
             app.solve({**planning_payload(), **update})
 
     app.solve(planning_payload())
-    assert app.plan is not None
-    saved_plan = app.plan
-    result = app.plan.result
+    saved_plan = present(app.proposed_plan)
+    result = saved_plan.result
     bad_certificate = replace(result.certificate, feasibility_verified=False)
     snapshot = present(app.snapshot)
     app.publish(
@@ -223,13 +222,7 @@ def test_web_validation_errors_are_explicit(tiny_graph: UniverseGraph, tmp_path:
             snapshot,
             replace(
                 saved_plan,
-                result=SolveResult(
-                    result.selected_contract_ids,
-                    result.route,
-                    result.total_reward_units,
-                    result.finish_seconds,
-                    bad_certificate,
-                ),
+                result=replace(result, certificate=bad_certificate),
             ),
         ),
         expected_revision=app.revision,
