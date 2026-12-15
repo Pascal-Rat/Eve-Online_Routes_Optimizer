@@ -1,6 +1,7 @@
-#include "problem.hpp"
+// Python must set its feature macros before the standard library includes system headers.
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+#include "problem.hpp"
 #include <unordered_map>
 
 namespace py = pybind11;
