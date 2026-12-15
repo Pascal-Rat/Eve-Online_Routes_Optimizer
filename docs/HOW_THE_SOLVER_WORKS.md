@@ -16,21 +16,24 @@ That is the best possible haul because every combination containing A earns at m
 
 ## From scan to route
 
-1. **Map the legs.** Filter unsafe or avoided systems, then count the shortest gate paths
-   between stops. Travel time is jumps × seconds per jump, plus pickup and delivery service.
-2. **Build a route.** Keep accepted jobs and required systems. Insert pickup and delivery
-   pairs where they add the fewest jumps and fit the hold. **Before flight** reserves all
-   collateral up front. **At pickup** checks listing expiry and reuses funds after delivery.
-3. **Prove the reward.** C++ groups jobs sharing one haul lane into trips. For collateral
-   locked up front, it can calculate the most the wallet could earn ignoring travel.
-   A verified route reaching that ceiling is optimal. Otherwise it searches job combinations
-   and stop orders, pruning those that cannot beat the current reward.
-4. **Bound harder cases.** When needed, C++ loads OR-Tools to find a reward ceiling
-   using a simplified tour of systems. The planner tries to turn the proposed contracts
-   into a feasible haul. A ceiling alone cannot tell you which gates to fly.
-5. **Replay the route.** Python checks each gate and replays cargo, collateral, deadlines
-   and reward independently. Once the reward is proven, C++ can try a shorter order
-   for the same jobs.
+1. **Map the legs.** Exclude avoided and unsafe systems, then find the shortest gate
+   paths between stops. Flight time includes pickup and delivery service.
+2. **Build a route.** Keep accepted jobs and required stops. Insert new jobs where they fit.
+   **Before flight** reserves collateral up front. **At pickup** checks listing expiry and
+   releases collateral on delivery. Every candidate we keep passes an independent replay.
+3. **Find a ceiling.** The sum of all rewards is a first upper bound. When collateral is
+   locked, the wallet can lower it. On a single haul lane, C++ can solve the trip packing
+   directly. For shared stops it can move groups of pickups to improve the route.
+4. **Search for a better haul.** C++ chooses jobs, then checks possible stop orders.
+   On small maps it counts unavoidable crossings between groups of systems. Two parcels
+   larger than half the hold going the same way need two crossings and a return trip.
+   If those jumps cannot fit, the search skips every route with that requirement.
+5. **Tighten an open gap.** Only if the search is unfinished, OR-Tools counts trips
+   between systems, accounting for hold space and job combinations already ruled out.
+   It can suggest jobs and lower the ceiling. The route still has to pass replay.
+
+The solver stops proving reward when the verified route meets the ceiling or the exact
+search exhausts all better choices. It can then shorten the route for the same jobs.
 
 ## Reading the result
 
@@ -42,9 +45,8 @@ and your route pays 20M, another search could add at most 2M.
 out of time without verifying a route or ruling one out.
 
 Every proof covers the scanned jobs and your settings. **Limited jobs** means the search
-excluded candidates. The exact stop-order search fits up to 28 selected jobs and mandatory tasks at a time.
-Larger pools can still earn proofs through other bounds. A timeout or size limit never proves
-a result. An equally profitable trip might be faster.
+excluded candidates. The old 28-task limit is gone. Larger loads can take longer to prove.
+A timeout never proves a result. An equally profitable trip might be faster.
 
 [C++ search](../native/search.cpp) · [Solver](../src/eve_courier_optimizer/optimization/optimizer.py) ·
 [Route replay](../src/eve_courier_optimizer/verification/route_replay.py)

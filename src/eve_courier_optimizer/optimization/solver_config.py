@@ -16,6 +16,15 @@ class SearchBudget:
     def remaining(self, cap: float = math.inf) -> float:
         return max(0.0, min(cap, self.deadline - time.perf_counter()))
 
+    def improvement_deadline(self) -> float:
+        """Leave at least three quarters of the remaining budget for proof."""
+        return min(self.deadline, time.perf_counter() + self.remaining() / 4)
+
+    def proof_seconds(self, relaxation_limit: float) -> float:
+        """Make one exact pass, reserving at most half for a fallback bound."""
+        left = self.remaining()
+        return left - min(left / 2, relaxation_limit)
+
     def expired(self) -> bool:
         return self.remaining() <= 0
 

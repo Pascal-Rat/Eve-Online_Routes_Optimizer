@@ -7,17 +7,15 @@
 namespace courier {
 TourModel::TourModel(const Problem& problem, Clock::time_point deadline,
                      const std::optional<Route>& incumbent)
-    : p(problem), end(deadline), taken(p.jobs.size()) {
+    : p(problem), end(deadline) {
+    std::vector<bool> taken(p.jobs.size());
     if (incumbent) {
-        stops.push_back(0);
         for (int code : *incumbent) {
             if (!code || code < -int(p.jobs.size()) || code > int(p.jobs.size()))
                 throw std::invalid_argument("invalid incumbent visit");
             int i = std::abs(code) - 1;
             taken[i] = true;
-            stops.push_back(code > 0 ? p.jobs[i].pickup : p.jobs[i].delivery);
         }
-        if (p.finish >= 0) stops.push_back(p.finish);
     }
     sat::LinearExpr collateral;
     Amount floor = 0;
@@ -37,63 +35,13 @@ TourModel::TourModel(const Problem& problem, Clock::time_point deadline,
     model.Maximize(reward);
 }
 
-void TourModel::addCircuit() {
-    // Shortcut repeat visits, keeping one node per system. A separate terminal
-    // represents either a fixed finish (possibly home) or a free open finish.
-    const int terminal = int(p.distance.size());
-    std::vector<std::vector<sat::BoolVar>> incident(terminal);
-    for (int i = 0; i < int(p.jobs.size()); ++i) {
-        const auto& job = p.jobs[i];
-        incident[job.pickup].push_back(selected[i]);
-        if (job.pickup != job.delivery) incident[job.delivery].push_back(selected[i]);
-    }
-    std::vector<int> nodes{0};
-    std::vector<int> successor(terminal, -1);
-    int last = 0;
-    for (int stop : stops) {
-        if (stop == 0 || stop == p.finish || last == stop || successor[stop] >= 0) continue;
-        successor[last] = stop;
-        last = stop;
-    }
-    successor[last] = terminal;
-    // Keep dense node numbers even if the finish is internal to the distance matrix.
-    auto circuit = model.AddCircuitConstraint();
-    circuit.AddArc(1, 0, model.TrueVar());
-    for (int i = 1; i < terminal; ++i) {
-        if (i == p.finish) continue;
-        auto used = model.NewBoolVar();
-        for (auto job : incident[i])
-            model.AddImplication(job, used);
-        model.AddLessOrEqual(used, sat::LinearExpr::Sum(incident[i]));
-        if (!stops.empty()) model.AddHint(used, successor[i] >= 0);
-        int node = int(nodes.size()) + 1;
-        circuit.AddArc(node, node, used.Not());
-        nodes.push_back(i);
-    }
-    nodes.insert(nodes.begin() + 1, terminal);
-    sat::LinearExpr elapsed = service;
-    for (int u = 0; u < int(nodes.size()); ++u) {
-        if (u == 1) continue;
-        if (Clock::now() >= end) return;
-        for (int v = 1; v < int(nodes.size()); ++v) {
-            if (u == v) continue;
-            auto edge = model.NewBoolVar();
-            circuit.AddArc(u, v, edge);
-            if (!stops.empty()) model.AddHint(edge, successor[nodes[u]] == nodes[v]);
-            int jumps = v == 1 ? p.home(nodes[u]) : p.distance[nodes[u]][nodes[v]];
-            elapsed += Amount(jumps) * p.jump * edge;
-        }
-    }
-    model.AddLessOrEqual(elapsed, p.horizon);
-}
-
 TourBound boundTour(const Problem& p, const std::optional<Route>& incumbent, double seconds,
-                    int seed, int workers, bool log) {
+                    int seed, int workers, bool log, const Exclusions& rejected) {
     auto end = deadline(seconds);
     TourBound result;
     result.systems = int(p.distance.size());
     // CP-SAT reports bounds as doubles. Decline an optional relaxation when
-    // its objective cannot be represented exactly or its circuit is too large.
+    // its objective cannot be represented exactly or the flow model is too large.
     Amount total = 0;
     for (auto& job : p.jobs)
         total += job.reward;
@@ -101,11 +49,19 @@ TourBound boundTour(const Problem& p, const std::optional<Route>& incumbent, dou
         Clock::now() >= end)
         return result;
     TourModel tour(p, end, incumbent);
+    // A verified failed selection remains impossible with any extra jobs.
+    for (const auto& group : rejected) {
+        std::vector<sat::BoolVar> omitted;
+        for (int i : group) {
+            if (i < p.mandatory || i >= int(p.jobs.size()))
+                throw std::invalid_argument("invalid rejected job");
+            omitted.push_back(tour.selected[i].Not());
+        }
+        if (!omitted.empty()) tour.model.AddBoolOr(omitted);
+    }
     tour.addConflicts(result);
     if (Clock::now() >= end) return result;
-    tour.addCircuit();
-    if (Clock::now() >= end) return result;
-    tour.addTransport();
+    tour.addFlow();
     double remaining = std::chrono::duration<double>(end - Clock::now()).count();
     if (remaining <= 0) return result;
     sat::SatParameters params;

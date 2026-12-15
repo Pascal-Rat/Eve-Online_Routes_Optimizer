@@ -92,3 +92,25 @@ def test_search_proves_clustered_and_rolling_stress_rewards(
     ).solve()
     assert result.certificate.feasibility_verified and result.certificate.scope_untruncated
     assert result.total_reward_units == result.certificate.best_bound_units == reward_floor
+
+
+@pytest.mark.parametrize(
+    ("seed", "reward"), [(9302, 6831), (9304, 9995), (9305, 13388), (9307, 10600)]
+)
+def test_generated_proofs_with_reusable_collateral(seed: int, reward: int) -> None:
+    from benchmarks.run_generalization import prepare_generated_case
+    from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
+
+    _, graph, problem = prepare_generated_case(seed)
+    plan = RouteOptimizer(
+        problem,
+        graph,
+        config=SolverConfig(
+            random_seed=47,
+            max_time_seconds=15,
+            minimize_finish_time_after_proof=False,
+        ),
+    ).solve()
+    assert plan.certificate.status is ProofStatus.PROVEN_OPTIMAL
+    assert plan.certificate.feasibility_verified and plan.certificate.scope_untruncated
+    assert plan.certificate.best_bound_units == plan.total_reward_units == reward

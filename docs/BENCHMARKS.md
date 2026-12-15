@@ -46,6 +46,21 @@ static analysis and tests under AddressSanitizer and UndefinedBehaviorSanitizer.
 | Synthetic | 250M ISK | 165M ISK |
 | [Empire](../benchmarks/empire_fixture_manifest.json), one hour | 58,000,000 ISK | 25,651,527 ISK |
 
+## See where solve time goes
+
+```bash
+python -m benchmarks.measure_pipeline --input-seeds 9302 9304 9305 9307 --seed 47 --time-limit 5
+python -m benchmarks.measure_pipeline --cases clustered_rolling --workers 4
+```
+
+Each row shows phase time and the verified reward and ceiling so far. **States** counts
+search nodes. **Exclusions** counts proven impossible groups passed to OR-Tools.
+Use `--output trace.jsonl` for machine-readable results.
+
+All phases share one deadline. Initial repair can use a quarter of the remaining time.
+Exact search reserves at most half the remaining time for OR-Tools, capped at 10 seconds
+by default. The reward benchmarks skip duration refinement.
+
 ## Compare revisions
 
 Run the first command on each revision with a fresh output filename, then compare the files.

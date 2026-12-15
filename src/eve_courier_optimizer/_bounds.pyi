@@ -20,5 +20,6 @@ def bound_tour(
     seed: int,
     workers: int,
     log: bool,
+    rejected: list[list[int]],
     /,
 ) -> TourBound: ...

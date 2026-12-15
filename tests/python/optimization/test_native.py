@@ -120,16 +120,37 @@ def test_limits_never_certify_a_partial_search(now: datetime, tiny_graph: Univer
         tiny_graph,
         replace(constraints(now, horizon=300), return_to_start=True),
     )
-    for seconds in (0, 1):
-        engine = NativeSearch.prepare(p, tiny_graph)
-        assert engine is not None
-        answer = engine.exact(None, seconds)
-        assert answer and not answer.complete and answer.upper_bound_units is None
-        if seconds == 0:
-            assert answer.objective_units is None
-            continue
-        replay = simulate_and_verify(p, tiny_graph, answer.visits, answer.selected_contract_ids)
-        assert replay.report.valid and replay.total_reward_units == answer.objective_units
+    engine = NativeSearch.prepare(p, tiny_graph)
+    interrupted = engine.exact(None, 0)
+    assert not interrupted.complete and interrupted.upper_bound_units is None
+    assert interrupted.objective_units is None
+
+    answer = engine.exact(None, 2)
+    assert answer.complete and answer.upper_bound_units == sum(j.reward_units for j in p.contracts)
+    replay = simulate_and_verify(p, tiny_graph, answer.visits, answer.selected_contract_ids)
+    assert replay.report.valid and replay.total_reward_units == answer.objective_units
+
+
+@pytest.mark.parametrize("count", [28, 29, 64, 65, 130])
+def test_stop_order_grows_past_cache_key_and_word_boundaries(count: int) -> None:
+    from eve_courier_optimizer._native import Problem
+
+    problem = Problem(
+        distance=[[0, 1], [1, 0]],
+        jobs=[(0, 1, 1, 1, 1, 500, 500, 1)] * count,
+        finish=0,
+        horizon=500,
+        jump=1,
+        service=0,
+        parcels=1,
+        cargo=1,
+        collateral=count,
+        rolling=True,
+    )
+    (complete, reward, route, _), _ = problem.exact(-1, 2)
+    assert complete and reward == count and route is not None
+    assert route == [code for i in range(1, count + 1) for code in (i, -i)]
+    assert problem.shorten([], 2 * count, 1) == (True, None)
 
 
 def test_unsupported_native_inputs_are_declined(now: datetime, tiny_graph: UniverseGraph) -> None:
@@ -464,7 +485,7 @@ def test_unproven_native_route_keeps_the_bound_without_running_the_event_model(
     p = RouteProblem.from_snapshot(
         make_snapshot(now, *items), tiny_graph, constraints(now, horizon=45)
     )
-    plan = RouteOptimizer(p, tiny_graph).solve()
+    plan = RouteOptimizer(p, tiny_graph, config=SolverConfig(relaxation_time_seconds=0)).solve()
     assert plan.certificate.feasibility_verified
     assert plan.total_reward_units == 500
     assert plan.certificate.best_bound_units == 1000

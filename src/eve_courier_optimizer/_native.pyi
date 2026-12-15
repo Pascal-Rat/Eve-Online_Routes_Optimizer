@@ -9,8 +9,6 @@ class Gates:
     def reachable(self, source: int, radius: int, /) -> list[int]: ...
 
 class Problem:
-    @property
-    def max_tasks(self) -> int: ...
     def __init__(
         self,
         *,
@@ -29,7 +27,9 @@ class Problem:
     def batches(
         self, floor: int, seconds: float, /
     ) -> tuple[bool, int, list[int] | None, int] | None: ...
-    def exact(self, floor: int, seconds: float, /) -> tuple[bool, int, list[int] | None, int]: ...
+    def exact(
+        self, floor: int, seconds: float, /
+    ) -> tuple[tuple[bool, int, list[int] | None, int], list[list[int]]]: ...
     def shorten(
         self, selected: list[int], jumps: int, seconds: float, /
     ) -> tuple[bool, list[int] | None]: ...

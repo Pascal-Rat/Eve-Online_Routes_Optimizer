@@ -70,6 +70,23 @@ class RouteProblem:
     def mandatory_action_count(self) -> int:
         return sum(1 if s.picked else 2 for s in self.active_shipments)
 
+    @property
+    def impossible_start(self) -> bool:
+        """Initial loads and reachability alone can rule out every route."""
+        c = self.constraints
+        return (
+            self.initial_cargo_units > c.cargo_capacity_units
+            or self.initial_collateral_units > c.collateral_budget_units
+            or (
+                c.max_simultaneous_contracts is not None
+                and self.initial_parcel_count > c.max_simultaneous_contracts
+            )
+            or any(
+                (c.start_system_id, system) not in self.jump_matrix
+                for system in c.mandatory_system_ids(self.active_shipments)
+            )
+        )
+
     @classmethod
     def from_snapshot(
         cls,

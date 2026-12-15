@@ -138,7 +138,7 @@ for case in ("empire_dst", "empire_br_rolling", "corridor_capacity", "clustered_
     assert "ortools" not in sys.modules, case
 
 graph, problem = prepare_case("clustered_rolling")
-plan = RouteOptimizer(problem, graph, config=read_solver_config({})).solve()
+plan = RouteOptimizer(problem, graph, config=read_solver_config({"time_limit": 2})).solve()
 assert plan.certificate.feasibility_verified
 assert "eve_courier_optimizer._bounds" in sys.modules
 assert all(m not in sys.modules for m in ("ortools","numpy","pandas"))

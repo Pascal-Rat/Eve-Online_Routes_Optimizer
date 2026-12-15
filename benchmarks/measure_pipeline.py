@@ -1,104 +1,68 @@
-"""Measure native construction and the size and build cost of both test oracles."""
+"""Trace the cost, verified reward and ceiling of each production solver phase."""
 
 from __future__ import annotations
 
 import argparse
-import gc
-import hashlib
-import sys
-import time
-
-# OR-Tools 9.15 omits repeated-proto property types; these reads only require len().
-from collections.abc import Sized
+from dataclasses import asdict
 from pathlib import Path
-from typing import cast
 
 from benchmarks import report
+from benchmarks.run_generalization import prepare_generated_case
 from benchmarks.run_stress import CASES, prepare_case
-from eve_courier_optimizer.optimization.proof_certificate import canonical_problem_sha256
-from eve_courier_optimizer.optimization.search.native import NativeSearch
-from tests.oracle.pickup_delivery import PickupDeliveryModel
-from tests.oracle.selection_bounds import build_selection_cuts
-from tests.oracle.system_tour import SystemTourModel
-
-
-def peak_resident_bytes() -> int | None:
-    if sys.platform == "win32":
-        return None
-    import resource
-
-    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    return int(peak * (1 if sys.platform == "darwin" else 1024))
-
-
-def measure(case: str, *, seed: int) -> dict[str, object]:
-    # Cleanup of cycles from earlier CP models must not be charged to this case's phases.
-    gc.collect()
-    started = time.perf_counter()
-    graph, problem = prepare_case(case, seed=seed)
-    preparation = time.perf_counter() - started
-    started = time.perf_counter()
-    incumbent = NativeSearch.prepare(problem, graph).construct()
-    construction = time.perf_counter() - started
-    if incumbent is None:
-        raise RuntimeError(f"{case}: construction produced no verified route")
-    started = time.perf_counter()
-    cuts = build_selection_cuts(problem)
-    selection = time.perf_counter() - started
-    started = time.perf_counter()
-    master = SystemTourModel(problem, selection_cuts=cuts)
-    master_seconds = time.perf_counter() - started
-    started = time.perf_counter()
-    route = PickupDeliveryModel(problem, selection_cuts=cuts)
-    event_seconds = time.perf_counter() - started
-    simulation = incumbent.simulation
-    row: dict[str, object] = {
-        "case": case,
-        "seed": seed,
-        "fingerprint": canonical_problem_sha256(problem),
-        "eligible": len(problem.contracts),
-        "preparation": preparation,
-        "construction": construction,
-        "selection_cuts": selection,
-        "master_model": master_seconds,
-        "event_model": event_seconds,
-        "reward": simulation.total_reward_units,
-        "finish": simulation.finish_seconds,
-        "selected_ids": incumbent.selected_contract_ids,
-        "verified": simulation.report.valid,
-        "pairs": len(cuts.pairs),
-        "cliques": len(cuts.cliques),
-        "master_variables": len(cast(Sized, master.model.proto.variables)),  # pyright: ignore[reportUnknownMemberType]
-        "master_constraints": len(cast(Sized, master.model.proto.constraints)),  # pyright: ignore[reportUnknownMemberType]
-        "event_variables": len(cast(Sized, route.model.proto.variables)),  # pyright: ignore[reportUnknownMemberType]
-        "event_constraints": len(cast(Sized, route.model.proto.constraints)),  # pyright: ignore[reportUnknownMemberType]
-        "event_arcs": len(route.arc_is_used),
-        "event_sha256": hashlib.sha256(str(route.model.proto).encode()).hexdigest(),
-        "master_sha256": hashlib.sha256(str(master.model.proto).encode()).hexdigest(),
-        "peak_resident_bytes": peak_resident_bytes(),
-    }
-    started = time.perf_counter()
-    route.install_incumbent(incumbent)
-    master.install_incumbent(incumbent)
-    row["hints"] = time.perf_counter() - started
-    row["hinted_event_sha256"] = hashlib.sha256(str(route.model.proto).encode()).hexdigest()
-    row["hinted_master_sha256"] = hashlib.sha256(str(master.model.proto).encode()).hexdigest()
-    return row
+from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cases", nargs="+", choices=CASES, default=CASES)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--cases", nargs="+", choices=CASES, default=CASES)
+    source.add_argument("--input-seeds", type=int, nargs="+")
     parser.add_argument("--seed", type=int, default=17)
-    parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--time-limit", type=float, default=10)
+    parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if args.repeat < 1:
         parser.error("--repeat must be positive")
-    metadata = report.metadata(__file__)
-    for case in args.cases:
+    config = SolverConfig(
+        max_time_seconds=args.time_limit,
+        num_workers=args.workers,
+        random_seed=args.seed,
+        minimize_finish_time_after_proof=False,
+    )
+    metadata = report.metadata(__file__) if args.output else {}
+    for case in args.input_seeds or args.cases:
+        if args.input_seeds:
+            family, graph, problem = prepare_generated_case(case)
+            label = f"{family}-{case}"
+        else:
+            graph, problem = prepare_case(case, seed=args.seed)
+            label = case
+        optimizer = RouteOptimizer(problem, graph, config=config)
         for trial in range(args.repeat):
-            report.emit({**metadata, **measure(case, seed=args.seed), "trial": trial}, args.output)
+            result = optimizer.solve()
+            if args.output:
+                report.emit(
+                    {
+                        **metadata,
+                        "case": label,
+                        "trial": trial,
+                        "config": asdict(config),
+                        "fingerprint": result.certificate.problem_sha256,
+                        "status": result.certificate.status.value,
+                        "steps": [asdict(step) for step in optimizer.steps],
+                    },
+                    args.output,
+                )
+                continue
+            print(f"\n{label}  {result.certificate.status.value}")
+            print("phase               ms       reward      ceiling       states   exclusions")
+            for step in optimizer.steps:
+                print(
+                    f"{step.phase:<13} {step.seconds * 1000:8.2f} {step.reward!s:>12}"
+                    f" {step.ceiling!s:>12} {step.states:12} {step.exclusions:12}"
+                )
 
 
 if __name__ == "__main__":

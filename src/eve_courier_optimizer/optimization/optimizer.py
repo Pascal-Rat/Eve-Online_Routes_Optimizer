@@ -7,19 +7,13 @@ from collections.abc import Callable
 
 from eve_courier_optimizer.domain import CollateralMode, SolveResult
 from eve_courier_optimizer.optimization.proof_certificate import SearchEvidence, certify
-from eve_courier_optimizer.optimization.search import SearchResult
+from eve_courier_optimizer.optimization.search import SearchResult, SearchStep
 from eve_courier_optimizer.optimization.search.native import NativeSearch
 from eve_courier_optimizer.optimization.solver_config import SearchBudget, SolverConfig
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from eve_courier_optimizer.verification.exhaustive_optimum import solve_exhaustively
 from eve_courier_optimizer.verification.route_replay import VerifiedRoute
-
-# Reserve time for bounding and repair when the exact search is expensive.
-INITIAL_SEARCH_SECONDS = 2.0
-PROPOSAL_SECONDS = 0.05
-REPAIR_SECONDS = 2.0
-MIN_JOBS_FOR_SYSTEM_TOUR = 20
 
 
 class RouteOptimizer:
@@ -35,14 +29,29 @@ class RouteOptimizer:
         self.graph = graph
         self.config = config or SolverConfig()
         self.progress = progress
+        self.steps: list[SearchStep] = []
+        self._last_step = 0.0
+
+    def _record(
+        self, phase: str, search: SearchEvidence, states: int = 0, exclusions: int = 0
+    ) -> None:
+        now = time.perf_counter()
+        reward = search.incumbent.quality[0] if search.incumbent else None
+        self.steps.append(
+            SearchStep(
+                phase, now - self._last_step, reward, search.upper_bound_units, states, exclusions
+            )
+        )
+        self._last_step = now
 
     def solve(self) -> SolveResult:
-        started = time.perf_counter()
+        self.steps.clear()
+        started = self._last_step = time.perf_counter()
         budget = SearchBudget(self.config.max_time_seconds)
         if self.progress:
             self.progress("Building a feasible route")
         p = self.problem
-        if self._impossible_start():
+        if p.impossible_start:
             return certify(
                 p, SearchEvidence(None, None, "NATIVE_INFEASIBLE", proven_infeasible=True)
             )
@@ -50,83 +59,81 @@ class RouteOptimizer:
         seed = native.construct(deadline=budget.deadline)
         total = p.committed_reward_units + sum(j.reward_units for j in p.contracts)
         search = SearchEvidence(seed, total, "TIME_LIMIT")
+        self._record("construct", search)
         if search.reward_proven:
             search.solver_status = "TRIVIAL_BOUND_MATCHED"
         elif not budget.expired():
-            self._maximize(search, budget, native)
+            before = time.perf_counter()
+            self._native_search(search, budget, native)
+            search.compact_seconds = time.perf_counter() - before
+            if not search.finished and not budget.expired() and self.config.relaxation_time_seconds:
+                self._bound_and_repair(search, budget, native)
 
         if search.reward_proven and not budget.expired():
             if self.config.minimize_finish_time_after_proof:
-                self._shorten(search, budget, native)
+                assert search.incumbent is not None
+                if self.progress:
+                    self.progress("Reward proven. Checking for a shorter route")
+                shorter, _ = native.shorten(
+                    search.incumbent, budget.remaining(self.config.secondary_time_seconds)
+                )
+                search.consider(shorter)
+                self._record("shorten", search)
             self._check_reference(search, budget)
         search.wall_time_seconds = time.perf_counter() - started
         return certify(p, search)
 
-    def _impossible_start(self) -> bool:
-        p = self.problem
-        c = p.constraints
-        return (
-            p.initial_cargo_units > c.cargo_capacity_units
-            or p.initial_collateral_units > c.collateral_budget_units
-            or (
-                c.max_simultaneous_contracts is not None
-                and p.initial_parcel_count > c.max_simultaneous_contracts
-            )
-            or any(
-                (c.start_system_id, system) not in p.jump_matrix
-                for system in c.mandatory_system_ids(p.active_shipments)
-            )
-        )
-
-    def _maximize(self, search: SearchEvidence, budget: SearchBudget, native: NativeSearch) -> None:
-        started = time.perf_counter()
-        self._native_search(search, budget, native)
-        search.compact_seconds = time.perf_counter() - started
-        if search.finished or budget.expired():
-            return
-        if len(self.problem.contracts) >= MIN_JOBS_FOR_SYSTEM_TOUR:
-            self._bound_and_repair(search, budget, native)
-            if search.finished or budget.expired():
-                return
-
-        # A stronger floor can prune most of the remaining combinations. With no
-        # seed the same search first tries to schedule every mandatory action.
-        if search.incumbent is None or native.fits_task_mask(search.incumbent):
-            result = native.exact(search.incumbent, budget.remaining())
-            search.compact_seconds += result.wall_time_seconds
-            self._accept(search, result)
-
     def _native_search(
         self, search: SearchEvidence, budget: SearchBudget, native: NativeSearch
     ) -> None:
-        seconds = min(INITIAL_SEARCH_SECONDS, budget.remaining() / 4)
-        batches = native.batches(search.incumbent, seconds)
+        # A single lane is a packing problem. Otherwise use the wallet ceiling
+        # and a verified starting route to prune the general exact search.
+        batches = native.batches(search.incumbent, budget.remaining())
         if batches is not None:
             self._accept(search, batches, "NATIVE_BATCH")
+            self._record("single_lane", search, batches.explored_states)
             return
 
-        bound = native.collateral_bound(budget.remaining(PROPOSAL_SECONDS))
-        if bound is not None:
-            ceiling, proposal = bound
-            search.tighten(ceiling)
-            if not search.reward_proven and not budget.expired():
-                search.incumbent = native.repair(
-                    search.incumbent,
-                    proposal,
-                    ceiling=ceiling,
-                    seed=self.config.random_seed,
-                    deadline=min(budget.deadline, time.perf_counter() + PROPOSAL_SECONDS),
-                )
-            if search.reward_proven:
-                search.solver_status = "NATIVE_COLLATERAL_OPTIMAL"
-                return
-
-        # If a dense pool exceeds the mask and jobs share stops, first seek a
-        # better floor via the system tour. The exact pass follows repair.
-        if search.incumbent and native.prefers_system_tour(search.incumbent):
+        wallet = native.collateral_bound(budget.remaining())
+        if wallet is not None:
+            search.tighten(wallet[0])
+            self._record("wallet", search)
+        proposal = wallet[1] if wallet else ()
+        if search.incumbent and not search.reward_proven and not budget.expired():
+            # More jobs than ports guarantees shared pickups. Otherwise only
+            # spend time on repair when the wallet suggests a specific mix.
+            jobs = len(search.incumbent.selected_contract_ids)
+            if proposal or jobs > len(self.problem.endpoint_system_ids):
+                self._repair(search, native, proposal, budget.improvement_deadline())
+        if search.reward_proven:
+            search.solver_status = (
+                "NATIVE_COLLATERAL_OPTIMAL" if wallet else "TRIVIAL_BOUND_MATCHED"
+            )
             return
         if not budget.expired():
-            self._accept(search, native.exact(search.incumbent, min(seconds, budget.remaining())))
+            seconds = budget.proof_seconds(self.config.relaxation_time_seconds)
+            result = native.exact(search.incumbent, seconds)
+            self._accept(search, result)
+            self._record("exact", search, result.explored_states, native.exclusion_count)
+
+    def _repair(
+        self,
+        search: SearchEvidence,
+        native: NativeSearch,
+        proposal: tuple[int, ...],
+        deadline: float,
+    ) -> None:
+        assert search.upper_bound_units is not None
+        candidate = native.repair(
+            search.incumbent,
+            proposal,
+            ceiling=search.upper_bound_units,
+            seed=self.config.random_seed,
+            deadline=deadline,
+        )
+        if candidate:
+            search.consider(candidate)
+        self._record("repair", search)
 
     def _accept(self, search: SearchEvidence, result: SearchResult, method: str = "NATIVE") -> None:
         if result.complete and result.upper_bound_units is None:
@@ -144,7 +151,7 @@ class RouteOptimizer:
         search.tighten(result.upper_bound_units)
         if search.reward_proven:
             search.solver_status = method + "_OPTIMAL"
-        elif search.master is None:
+        else:
             search.solver_status = "NATIVE_LIMIT"
 
     def _bound_and_repair(
@@ -152,49 +159,33 @@ class RouteOptimizer:
     ) -> None:
         if self.progress:
             self.progress("Bounding reward and trying the proposed contracts")
-        proposal: tuple[int, ...] = ()
-        if self.config.relaxation_time_seconds:
-            result = native.system_bound(
-                search.incumbent,
-                deadline=budget.deadline,
-                limit=self.config.relaxation_time_seconds,
-                seed=self.config.random_seed,
-                workers=self.config.num_workers,
-                log=self.config.log_search_progress,
-            )
-            search.master = result
-            if result.status_name == "INFEASIBLE":
-                search.proven_infeasible = True
-                search.upper_bound_units = None
-                search.solver_status = "MASTER_INFEASIBLE"
-                return
+        result = native.system_bound(
+            search.incumbent,
+            deadline=budget.deadline,
+            limit=self.config.relaxation_time_seconds,
+            seed=self.config.random_seed,
+            workers=self.config.num_workers,
+            log=self.config.log_search_progress,
+        )
+        search.master = result
+        if result.status_name == "INFEASIBLE":
+            search.proven_infeasible = True
+            search.upper_bound_units = None
+            search.solver_status = "MASTER_INFEASIBLE"
+        else:
             search.tighten(result.upper_bound_units)
-            search.solver_status = "MASTER_BOUND"
+        self._record("system_bound", search)
+        if search.proven_infeasible:
+            return
+        if (
+            result.proposal
+            and search.incumbent
+            and not search.reward_proven
+            and not budget.expired()
+        ):
             proposal = tuple(native.contracts[i] for i in result.proposal)
-        if not search.reward_proven and not budget.expired():
-            assert search.upper_bound_units is not None
-            search.incumbent = native.repair(
-                search.incumbent,
-                proposal,
-                ceiling=search.upper_bound_units,
-                seed=self.config.random_seed,
-                deadline=time.perf_counter() + min(REPAIR_SECONDS, budget.remaining() / 2),
-            )
-        if search.reward_proven:
-            search.solver_status = (
-                "MASTER_BOUND_MATCHED" if search.master else "TRIVIAL_BOUND_MATCHED"
-            )
-
-    def _shorten(self, search: SearchEvidence, budget: SearchBudget, native: NativeSearch) -> None:
-        """Only reorder the winning contracts. Duration never changes the reward proof."""
-        assert search.incumbent is not None
-        if native.fits_task_mask(search.incumbent):
-            if self.progress:
-                self.progress("Reward proven. Checking for a shorter route")
-            shorter, _ = native.shorten(
-                search.incumbent, budget.remaining(self.config.secondary_time_seconds)
-            )
-            search.consider(shorter)
+            self._repair(search, native, proposal, budget.deadline)
+        search.solver_status = "MASTER_BOUND_MATCHED" if search.reward_proven else "MASTER_BOUND"
 
     def _check_reference(self, result: SearchEvidence, budget: SearchBudget) -> None:
         if (
@@ -216,3 +207,4 @@ class RouteOptimizer:
                     f"{result.upper_bound_units} != {reference.objective_units}"
                 )
             result.reference_verified = reference.complete
+            self._record("reference", result)

@@ -96,7 +96,6 @@ def test_interrupted_tour_keeps_only_explicit_bounds(
         wall_time_seconds=0.01,
     )
     monkeypatch.setattr(NativeSearch, "system_bound", Mock(return_value=result))
-    monkeypatch.setattr(NativeSearch, "fits_task_mask", Mock(return_value=False))
     plan = RouteOptimizer(p, tiny_graph, config=SolverConfig(max_time_seconds=0.2)).solve()
     assert plan.certificate.feasibility_verified
     assert plan.total_reward_units == 100 and plan.certificate.best_bound_units == expected

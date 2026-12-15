@@ -67,6 +67,7 @@ class NativeSearch:
         self.problem = problem
         self.graph = graph
         self.engine = engine
+        self._rejected: list[list[int]] = []
         self.visits = visits
         self.codes = {visit: code for code, visit in visits.items()}
         self.optional = optional
@@ -172,12 +173,16 @@ class NativeSearch:
         )
 
     def collateral_bound(self, seconds: float) -> tuple[int, tuple[int, ...]] | None:
-        result = self.engine.collateral_bound(seconds)
+        result = self.engine.collateral_bound(min(MAX_SEARCH_SECONDS, seconds))
         if result is None:
             return None
         ceiling, indices = result
         ids = tuple(self.contracts[index] for index in indices)
         return ceiling, ids
+
+    @property
+    def exclusion_count(self) -> int:
+        return len(self._rejected)
 
     def system_bound(
         self,
@@ -195,8 +200,10 @@ class NativeSearch:
         if incumbent is not None:
             incumbent.require_problem(self.problem)
             visits = [self.codes[v] for v in incumbent.simulation.visits]
-        seconds = min(limit, _seconds(deadline) / 2)
-        return bound_tour(self.engine, visits, seconds, seed & 0x7FFFFFFF, workers, log)
+        seconds = min(limit, _seconds(deadline))
+        return bound_tour(
+            self.engine, visits, seconds, seed & 0x7FFFFFFF, workers, log, self._rejected
+        )
 
     def _floor(self, incumbent: VerifiedRoute | None) -> int:
         if incumbent is None:
@@ -206,14 +213,15 @@ class NativeSearch:
 
     def batches(self, incumbent: VerifiedRoute | None, seconds: float) -> SearchResult | None:
         start = time.perf_counter()
-        result = self.engine.batches(self._floor(incumbent), seconds)
+        result = self.engine.batches(self._floor(incumbent), min(MAX_SEARCH_SECONDS, seconds))
         return self._result(start, result) if result is not None else None
 
     def exact(self, incumbent: VerifiedRoute | None, seconds: float) -> SearchResult:
         start = time.perf_counter()
-        return self._result(
-            start, self.engine.exact(self._floor(incumbent), min(MAX_SEARCH_SECONDS, seconds))
+        result, self._rejected = self.engine.exact(
+            self._floor(incumbent), min(MAX_SEARCH_SECONDS, seconds)
         )
+        return self._result(start, result)
 
     def _result(
         self, start: float, result: tuple[bool, int, list[int] | None, int]
@@ -229,18 +237,6 @@ class NativeSearch:
             states,
             time.perf_counter() - start,
         )
-
-    def prefers_system_tour(self, incumbent: VerifiedRoute) -> bool:
-        return len(self.problem.contracts) > self.engine.max_tasks and len(
-            self.problem.endpoint_system_ids
-        ) <= len(incumbent.selected_contract_ids)
-
-    def fits_task_mask(self, incumbent: VerifiedRoute) -> bool:
-        # The mask holds one slot per selected job or mandatory task, not per candidate.
-        mandatory = len(self.problem.active_shipments) + len(
-            self.problem.constraints.intermediate_waypoints
-        )
-        return len(incumbent.selected_contract_ids) + mandatory <= self.engine.max_tasks
 
     def shorten(self, incumbent: VerifiedRoute, seconds: float) -> tuple[VerifiedRoute, bool]:
         """Minimize jumps for a fixed manifest without changing its reward proof."""

@@ -14,3 +14,15 @@ class SearchResult:
     complete: bool
     explored_states: int
     wall_time_seconds: float
+
+
+@dataclass(frozen=True, slots=True)
+class SearchStep:
+    """Evidence after one phase of a solve, for developer benchmarks."""
+
+    phase: str
+    seconds: float
+    reward: int | None
+    ceiling: int | None
+    states: int = 0
+    exclusions: int = 0

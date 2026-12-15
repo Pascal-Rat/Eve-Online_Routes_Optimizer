@@ -22,6 +22,10 @@ def test_budget_uses_one_deadline_and_caps_each_phase(monkeypatch: pytest.Monkey
     monkeypatch.setattr("time.perf_counter", lambda: clock[0])
     budget = SearchBudget(10)
     assert budget.remaining(20) == 10
+    assert budget.improvement_deadline() == 102.5
+    assert budget.proof_seconds(20) == 5
+    assert budget.proof_seconds(2) == 8
+    assert budget.proof_seconds(0) == 10
     clock[0] += 7
     assert budget.remaining(20) == 3
     assert budget.remaining(2) == 2
@@ -102,3 +106,24 @@ def test_trivial_reward_proof_skips_other_searches(
     assert result.certificate.solver_status == "TRIVIAL_BOUND_MATCHED"
     assert result.certificate.compact_search_seconds == 0
     assert result.certificate.system_relaxation_status is None
+
+
+def test_trace_records_each_proof_once_and_resets_between_solves(
+    now: datetime, tiny_graph: UniverseGraph
+) -> None:
+    problem = RouteProblem.from_snapshot(
+        make_snapshot(now, *(make_contract(now, i, 101, 103) for i in range(1, 4))),
+        tiny_graph,
+        constraints(now, horizon=50, collateral=1000),
+    )
+    optimizer = RouteOptimizer(problem, tiny_graph)
+    for _ in range(2):
+        result = optimizer.solve()
+        steps = optimizer.steps
+        assert steps[0].phase == "construct"
+        assert sum(step.phase == "construct" for step in steps) == 1
+        assert all(step.seconds >= 0 for step in steps)
+        assert steps[0].ceiling == 1500
+        assert steps[-1].reward == steps[-1].ceiling == result.total_reward_units == 1000
+        assert sum(step.seconds for step in steps) <= result.certificate.wall_time_seconds
+        assert result.certificate.system_relaxation_status is None

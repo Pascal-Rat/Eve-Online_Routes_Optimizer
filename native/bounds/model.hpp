@@ -6,7 +6,7 @@
 namespace courier {
 namespace sat = operations_research::sat;
 
-// Every mandatory job has a true literal. Selection, transport and circuit
+// Every mandatory job has a true literal. Selection and travel
 // constraints all use the same job indices as the native insertion search.
 struct TourModel {
     const Problem& p;
@@ -14,13 +14,10 @@ struct TourModel {
     sat::CpModelBuilder model;
     std::vector<sat::BoolVar> selected;
     sat::LinearExpr service, reward;
-    std::vector<int> stops;
-    std::vector<bool> taken;
 
     TourModel(const Problem& problem, Clock::time_point deadline,
               const std::optional<Route>& incumbent);
-    void addCircuit();
+    void addFlow();
     void addConflicts(TourBound& result);
-    void addTransport();
 };
 } // namespace courier

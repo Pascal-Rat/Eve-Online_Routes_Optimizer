@@ -15,5 +15,5 @@ struct TourBound {
 };
 
 TourBound boundTour(const Problem& problem, const std::optional<Route>& incumbent, double seconds,
-                    int seed, int workers, bool log);
+                    int seed, int workers, bool log, const Exclusions& rejected);
 } // namespace courier

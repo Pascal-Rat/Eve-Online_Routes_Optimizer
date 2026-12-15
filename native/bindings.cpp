@@ -17,7 +17,6 @@ PYBIND11_MODULE(_native, module) {
         .def("path", &Gates::path, Release())
         .def("reachable", &Gates::reachable, Release());
     py::class_<Problem>(module, "Problem")
-        .def_property_readonly("max_tasks", [](const Problem&) { return Problem::maxTasks; })
         .def(py::init<Matrix, const std::vector<Row>&, int, int, int, int, int, Amount, Amount,
                       bool>(),
              py::kw_only(), py::arg("distance"), py::arg("jobs"), py::arg("finish"),

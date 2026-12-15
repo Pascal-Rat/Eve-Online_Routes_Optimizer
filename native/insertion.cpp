@@ -169,8 +169,14 @@ class Builder {
         for (int code : route)
             if (code > p.mandatory) choices.push_back(code);
         if (choices.empty()) return route;
-        std::shuffle(choices.begin(), choices.end(), rng);
-        choices.resize(1 + rng() % std::min<size_t>(9, choices.size()));
+        std::size_t size = 1 + rng() % std::min<size_t>(9, choices.size());
+        if (rng() % 2 != 0) {
+            // Reinsert neighboring pickups together to move a whole stop.
+            auto first = rng() % (choices.size() - size + 1);
+            choices.erase(choices.begin(), choices.begin() + std::ptrdiff_t(first));
+        } else
+            std::shuffle(choices.begin(), choices.end(), rng);
+        choices.resize(size);
         std::fill(present.begin(), present.end(), false);
         for (int code : choices)
             present[code - 1] = true;
@@ -222,9 +228,13 @@ class Builder {
         auto order = optional();
         std::vector<double> priorities(p.jobs.size());
         Candidate current = fill(seed, {});
-        for (int iteration = 0; iteration < 100000 && best.reward < ceiling && Clock::now() < end;
-             ++iteration) {
-            bool restart = iteration % 128 == 0 || current.reward < 0;
+        // Stop after one unsuccessful restart per (job, system) pair.
+        std::size_t lastGain = 0;
+        constexpr int restartInterval = 128;
+        for (std::size_t iteration = 0; best.reward < ceiling && Clock::now() < end; ++iteration) {
+            if ((iteration - lastGain) / restartInterval >= p.jobs.size() * p.distance.size())
+                break;
+            bool restart = iteration % restartInterval == 0 || current.reward < 0;
             Route route = restart ? base() : remove(random() < 0.05 ? best.route : current.route);
             constexpr double weights[] = {0.2, 0.5, 0.95, 1.4};
             auto weight = weights[rng() % 4];
@@ -240,7 +250,9 @@ class Builder {
                     order.begin(),
                     std::find_if(order.begin(), order.end(), [&](int i) { return !focus[i]; }),
                     rng);
+            Amount before = best.reward;
             auto trial = fill(std::move(route), order);
+            if (best.reward > before) lastGain = iteration;
             if (restart || !current.beats(trial) || random() < 0.17) current = std::move(trial);
         }
         return result();

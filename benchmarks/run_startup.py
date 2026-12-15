@@ -26,7 +26,7 @@ def main() -> None:
     finished = perf_counter()
     if metadata["ortools"] != _bounds.version:
         raise AssertionError("the loaded OR-Tools version differs from the build")
-    if result.status_name != "OPTIMAL" or result.upper_bound_units != 27_533:
+    if result.status_name != "OPTIMAL" or result.upper_bound_units != 26_607:
         raise AssertionError("the system tour lost its expected reward ceiling")
     if {"ortools", "numpy", "pandas"}.intersection(sys.modules):
         raise AssertionError("the production planner imported an oracle dependency")
