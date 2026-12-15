@@ -7,26 +7,27 @@ from dataclasses import asdict
 from pathlib import Path
 
 import eve_courier_optimizer
+from eve_courier_optimizer import _native
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 
 
 def metadata(runner: str) -> dict[str, object]:
-    from eve_courier_optimizer._bounds import version as ortools_version
-
     root = Path(eve_courier_optimizer.__file__).parent
+    native = root.parents[1] / "native"
     digest = hashlib.sha256()
     for path in sorted(root.rglob("*")):
-        if path.suffix in {".py", ".cpp"}:
-            digest.update(str(path.relative_to(root)).encode() + b"\0" + path.read_bytes())
-    native = root.parents[1] / "native"
-    for path in sorted(native.glob("*")):
+        # Installed wheels contain compiled modules in place of the C++ sources.
+        module = path.name.startswith(("_native.", "_bounds.")) and path.suffix in {".pyd", ".so"}
+        if path.suffix == ".py" or (module and not native.is_dir()):
+            digest.update(path.relative_to(root).as_posix().encode() + b"\0" + path.read_bytes())
+    for path in sorted(native.rglob("*")):
         if path.suffix in {".hpp", ".cpp"}:
             digest.update(path.relative_to(native).as_posix().encode() + b"\0" + path.read_bytes())
     return dict(
         python=platform.python_version(),
-        ortools=ortools_version,
+        ortools=_native.ortools_version,
         native_engine=True,
         source_sha256=digest.hexdigest(),
         runner_sha256=hashlib.sha256(Path(runner).read_bytes()).hexdigest(),

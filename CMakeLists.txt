@@ -12,6 +12,8 @@ pybind11_add_module(_native NO_EXTRAS
 
 # Only import the heavier CP-SAT module when a route needs a system-tour bound.
 include(cmake/OrTools.cmake)
+# Record the SDK version without loading the CP-SAT runtime for benchmark metadata.
+target_compile_definitions(_native PRIVATE COURIER_ORTOOLS_VERSION="${ortools_VERSION}")
 pybind11_add_module(_bounds NO_EXTRAS native/bounds/bindings.cpp native/bounds/tour.cpp
     native/bounds/conflicts.cpp native/bounds/transport.cpp)
 target_link_libraries(_bounds PRIVATE ortools::ortools)

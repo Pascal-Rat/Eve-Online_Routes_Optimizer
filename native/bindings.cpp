@@ -9,6 +9,7 @@ using namespace courier;
 using Release = py::call_guard<py::gil_scoped_release>;
 
 PYBIND11_MODULE(_native, module) {
+    module.attr("ortools_version") = COURIER_ORTOOLS_VERSION;
     py::class_<Gates>(module, "Gates")
         .def(py::init<const std::unordered_map<std::int64_t, std::vector<std::int64_t>>&>(),
              Release())

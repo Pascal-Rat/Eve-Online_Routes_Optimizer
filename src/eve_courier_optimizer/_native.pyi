@@ -1,5 +1,7 @@
 from collections.abc import Mapping, Sequence
 
+ortools_version: str
+
 class Gates:
     def __init__(self, graph: Mapping[int, Sequence[int]], /) -> None: ...
     def distances(self, source: int, targets: list[int], /) -> dict[int, int]: ...
