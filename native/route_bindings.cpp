@@ -25,7 +25,8 @@ PYBIND11_MODULE(_native, module) {
              py::arg("rolling_collateral"), Release())
         .def("solve_single_lane", &IndexedRouteProblem::solveSingleLane, Release())
         .def("compute_collateral_bound", &IndexedRouteProblem::computeCollateralBound, Release())
-        .def("maximize_reward", &IndexedRouteProblem::maximizeReward, Release())
+        .def("maximize_reward", &IndexedRouteProblem::maximizeReward, py::arg("reward_floor"),
+             py::arg("seconds"), py::arg("workers") = 1, Release())
         .def("minimize_manifest_jumps", &IndexedRouteProblem::minimizeManifestJumps, Release())
         .def("build_initial_route", &IndexedRouteProblem::buildInitialRoute, Release())
         .def("improve_route", &IndexedRouteProblem::improveRoute, Release());

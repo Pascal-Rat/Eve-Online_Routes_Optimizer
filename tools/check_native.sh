@@ -21,5 +21,5 @@ cp "$build"/_*.so "$work/eve_courier_optimizer/"
 PYTHONPATH="$work:$PWD" \
 LD_PRELOAD="$(clang++ -print-file-name=libclang_rt.asan-$(uname -m).so):$(g++ -print-file-name=libstdc++.so)" \
 ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
-    python -m pytest -s --no-cov tests/python/optimization/test_{native_route_solver,single_lane_packing,threat_routing,trip_flow_bound}.py \
+    python -m pytest -s --no-cov tests/python/optimization/test_{native_route_solver,system_itineraries,single_lane_packing,threat_routing,trip_flow_bound}.py \
     tests/python/routing/test_universe.py

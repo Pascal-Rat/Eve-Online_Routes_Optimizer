@@ -73,4 +73,5 @@ python -m benchmarks.run_generalization --input-seeds {9301..9312} --solver-seed
 
 Check matching problem fingerprints, solver settings and `native_engine` availability.
 Compare verified reward, reward ceiling and elapsed time separately.
-The two-hour Empire transport case has a known optimum of 96,151,527 ISK.
+Known optima include 96,151,527 ISK for the two-hour Empire transport and 25,330
+reward units for `clustered_rolling` with seed 17 (40 jobs in 600 seconds).

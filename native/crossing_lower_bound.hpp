@@ -24,7 +24,13 @@ struct TripCounts {
     std::vector<unsigned> taskBits;
     std::vector<std::uint8_t> trips{0};
 
-    int minimumTrips(unsigned subset) const { return trips.empty() ? int(subset) : trips[subset]; }
+    // A direction with too many parcels for subset DP stores two counts:
+    // all parcels in the low word and dedicated loads in the high word.
+    static constexpr unsigned dedicated = 1u << 16;
+    int minimumTrips(unsigned subset) const {
+        if (!trips.empty()) return trips[subset];
+        return std::max(int(subset != 0), int(subset / dedicated));
+    }
     void precompute(const IndexedRouteProblem& problem, WeightedPartition split, int originSide,
                     Clock::time_point deadline);
 };

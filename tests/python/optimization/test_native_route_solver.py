@@ -476,7 +476,7 @@ def test_unproven_native_route_keeps_the_bound_without_running_the_event_model(
     from eve_courier_optimizer.optimization.native_route_solver import RewardSearchResult
 
     def interrupted(
-        engine: NativeRouteSolver, incumbent: VerifiedRoute | None, seconds: float
+        engine: NativeRouteSolver, incumbent: VerifiedRoute | None, seconds: float, workers: int
     ) -> RewardSearchResult:
         return RewardSearchResult(None, None, (), (), False, 0, 0.001)
 

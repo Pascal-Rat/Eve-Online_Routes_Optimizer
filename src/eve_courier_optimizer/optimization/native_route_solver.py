@@ -264,11 +264,11 @@ class NativeRouteSolver:
         return self._decode_search_result(start, result) if result is not None else None
 
     def maximize_reward(
-        self, incumbent: VerifiedRoute | None, seconds: float
+        self, incumbent: VerifiedRoute | None, seconds: float, workers: int = 1
     ) -> RewardSearchResult:
         start = time.perf_counter()
         result, self._infeasible_selections = self.indexed_problem.maximize_reward(
-            self._reward_floor(incumbent), min(MAX_SEARCH_SECONDS, seconds)
+            self._reward_floor(incumbent), min(MAX_SEARCH_SECONDS, seconds), workers
         )
         return self._decode_search_result(start, result)
 

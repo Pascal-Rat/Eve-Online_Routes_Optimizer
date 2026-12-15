@@ -132,7 +132,7 @@ class RouteOptimizer:
             return
         if not budget.expired():
             seconds = budget.exact_search_seconds(self.config.relaxation_time_seconds)
-            result = solver.maximize_reward(search.incumbent, seconds)
+            result = solver.maximize_reward(search.incumbent, seconds, self.config.num_workers)
             self._apply_verified_result(search, result)
             self._record_phase(
                 "exact", search, result.explored_states, solver.infeasible_selection_count

@@ -24,10 +24,10 @@ That is the best possible haul because every combination containing A earns at m
 3. **Find a ceiling.** The sum of all rewards is a first upper bound. When collateral is
    locked, the wallet can lower it. On a single haul lane, C++ can solve the trip packing
    directly. For shared stops it can move groups of pickups to improve the route.
-4. **Search for a better haul.** C++ chooses jobs, then checks possible stop orders.
-   On small maps it counts unavoidable crossings between groups of systems. Two parcels
-   larger than half the hold going the same way need two crossings and a return trip.
-   If those jumps cannot fit, the search skips every route with that requirement.
+4. **Search for a better haul.** Usually C++ chooses jobs, then checks stop orders.
+   For dense round trips with collateral paid at pickup and no tight deadlines, it can
+   choose system visits first. It joins two halves at a common system, then assigns
+   pickups and deliveries to visits. An overloaded leg rules out that loading plan.
 5. **Tighten an open gap.** Only if the search is unfinished, OR-Tools counts trips
    between systems, accounting for hold space and job combinations already ruled out.
    It can suggest jobs and lower the ceiling. The route still has to pass replay.
@@ -51,5 +51,7 @@ A timeout never proves a result. An equally profitable trip might be faster.
 [Solve sequence](../src/eve_courier_optimizer/optimization/route_optimizer.py) ·
 [Contract selection](../native/contract_selection.cpp) ·
 [Stop order](../native/stop_order_search.cpp) ·
+[System visits](../native/system_itineraries.cpp) ·
+[Loading plan](../native/itinerary_assignment.cpp) ·
 [Reward ceiling](../native/bounds/trip_flow_bound.cpp) ·
 [Route replay](../src/eve_courier_optimizer/verification/route_replay.py)

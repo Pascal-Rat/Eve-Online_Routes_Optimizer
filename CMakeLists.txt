@@ -13,6 +13,9 @@ pybind11_add_module(_native NO_EXTRAS
     native/single_lane_packing.cpp
     native/collateral_knapsack.cpp
     native/contract_selection.cpp
+    native/system_itineraries.cpp
+    native/itinerary_assignment.cpp
+    native/itinerary_bounds.cpp
     native/stop_order_search.cpp
     native/crossing_lower_bound.cpp)
 

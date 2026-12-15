@@ -40,8 +40,6 @@ class TaskSet {
     std::uint64_t firstWord() const { return words.front(); }
 };
 
-struct SearchTimeout {};
-
 class StopOrderSearch {
     struct StopState {
         int system, jumps;

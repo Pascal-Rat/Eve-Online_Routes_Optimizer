@@ -28,7 +28,7 @@ class IndexedRouteProblem:
         self, reward_floor: int, seconds: float, /
     ) -> tuple[bool, int, list[int] | None, int] | None: ...
     def maximize_reward(
-        self, reward_floor: int, seconds: float, /
+        self, reward_floor: int, seconds: float, workers: int = 1, /
     ) -> tuple[tuple[bool, int, list[int] | None, int], list[list[int]]]: ...
     def minimize_manifest_jumps(
         self, selected: list[int], jumps: int, seconds: float, /

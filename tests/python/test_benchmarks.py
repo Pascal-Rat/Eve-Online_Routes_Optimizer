@@ -94,6 +94,26 @@ def test_search_proves_clustered_and_rolling_stress_rewards(
     assert result.total_reward_units == result.certificate.best_bound_units == reward_floor
 
 
+def test_clustered_rolling_proves_reward_with_all_contracts_in_scope() -> None:
+    from benchmarks.run_stress import prepare_case
+    from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
+
+    graph, problem = prepare_case("clustered_rolling", seed=17)
+    plan = RouteOptimizer(
+        problem,
+        graph,
+        config=SolverConfig(
+            random_seed=17,
+            num_workers=4,
+            max_time_seconds=45,
+            minimize_finish_time_after_proof=False,
+        ),
+    ).solve()
+    assert plan.certificate.status is ProofStatus.PROVEN_OPTIMAL
+    assert plan.certificate.feasibility_verified and plan.certificate.scope_untruncated
+    assert plan.certificate.best_bound_units == plan.total_reward_units == 25_330
+
+
 @pytest.mark.parametrize(
     ("seed", "reward"), [(9302, 6831), (9304, 9995), (9305, 13388), (9307, 10600)]
 )

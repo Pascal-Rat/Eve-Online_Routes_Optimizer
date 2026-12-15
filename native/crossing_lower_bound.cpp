@@ -54,11 +54,13 @@ void TripCounts::precompute(const IndexedRouteProblem& problem, WeightedPartitio
     }
     if (tasks.size() > maxItems) {
         trips.clear();
-        // These parcels cannot share a trip with one another. Each
-        // contributes one to the count instead of a distinct mask bit.
-        for (int i : tasks)
-            taskBits[i] =
+        // At most 65,535 tasks contribute to either count. Even a load
+        // of zero-volume parcels requires a trip across the boundary.
+        for (int i : tasks) {
+            bool separate =
                 problem.parcelLimit == 1 || problem.tasks[i].volume > problem.cargoCapacity / 2;
+            taskBits[i] = 1 + (separate ? dedicated : 0);
+        }
         return;
     }
     for (int i = 0; i < int(tasks.size()); ++i)

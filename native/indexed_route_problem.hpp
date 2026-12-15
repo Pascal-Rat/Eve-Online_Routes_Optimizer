@@ -22,6 +22,8 @@ using CollateralBound = std::pair<Amount, std::vector<int>>;
 using RouteRefinement = std::pair<bool, std::optional<VisitSequence>>;
 using TaskRow = std::array<Amount, 8>;
 
+struct SearchTimeout {};
+
 enum class TaskKind : std::uint8_t { Optional, Accepted, Aboard, Waypoint };
 
 struct RouteTask {
@@ -64,8 +66,8 @@ struct IndexedRouteProblem {
 
     std::optional<RewardSearchResult> solveSingleLane(Amount rewardFloor, double seconds) const;
     std::optional<CollateralBound> computeCollateralBound(double seconds) const;
-    std::pair<RewardSearchResult, InfeasibleSelections> maximizeReward(Amount rewardFloor,
-                                                                       double seconds) const;
+    std::pair<RewardSearchResult, InfeasibleSelections>
+    maximizeReward(Amount rewardFloor, double seconds, int workers = 1) const;
     RouteRefinement minimizeManifestJumps(const std::vector<int>& selected, int jumps,
                                           double seconds) const;
     std::optional<VisitSequence> buildInitialRoute(const std::vector<int>& ranked,

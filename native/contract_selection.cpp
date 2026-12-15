@@ -1,4 +1,5 @@
 #include "stop_order_search.hpp"
+#include "system_itineraries.hpp"
 #include <numeric>
 
 namespace courier {
@@ -110,8 +111,9 @@ class ContractSelectionSearch {
     }
 
   public:
-    ContractSelectionSearch(const IndexedRouteProblem& problem, Amount rewardFloor, double seconds)
-        : problem(problem), deadline(searchDeadline(seconds)), crossings(problem, deadline),
+    ContractSelectionSearch(const IndexedRouteProblem& problem, Amount rewardFloor,
+                            Clock::time_point deadline)
+        : problem(problem), deadline(deadline), crossings(problem, deadline),
           stopOrder(problem, deadline, crossings), selectedTasks(problem.tasks.size()),
           bestReward(rewardFloor) {
         std::iota(selectedTasks.begin(), selectedTasks.begin() + problem.mandatoryCount, 0);
@@ -140,9 +142,12 @@ class ContractSelectionSearch {
 } // namespace
 
 std::pair<RewardSearchResult, InfeasibleSelections>
-IndexedRouteProblem::maximizeReward(Amount rewardFloor, double seconds) const {
+IndexedRouteProblem::maximizeReward(Amount rewardFloor, double seconds, int workers) const {
     if (rewardFloor < -1 || rewardFloor > (Amount{1} << 62))
         throw std::invalid_argument("invalid reward floor");
-    return ContractSelectionSearch(*this, rewardFloor, seconds).maximizeReward();
+    auto deadline = searchDeadline(seconds);
+    if (auto result = searchSystemItineraries(*this, rewardFloor, deadline, workers))
+        return {std::move(*result), InfeasibleSelections{}};
+    return ContractSelectionSearch(*this, rewardFloor, deadline).maximizeReward();
 }
 } // namespace courier
