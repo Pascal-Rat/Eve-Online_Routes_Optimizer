@@ -55,9 +55,14 @@ PYBIND11_MODULE(_native, module) {
              Release())
         .def("distances", &Gates::distances, Release());
     py::class_<Problem>(module, "Problem")
+        .def_property_readonly("max_tasks", [](const Problem&) { return Problem::maxTasks; })
         .def(py::init<Matrix, const std::vector<Row>&, int, int, int, int, int, Amount, Amount,
                       bool>(),
-             Release())
+             py::kw_only(), py::arg("distance"), py::arg("jobs"), py::arg("finish"),
+             py::arg("horizon"), py::arg("jump"), py::arg("service"), py::arg("parcels"),
+             py::arg("cargo"), py::arg("collateral"), py::arg("rolling"), Release())
+        .def("batches", &Problem::batches, Release())
+        .def("collateral_bound", &Problem::collateralBound, Release())
         .def("exact", &Problem::exact, Release())
         .def("shorten", &Problem::shorten, Release())
         .def("construct", &Problem::construct, Release())

@@ -17,10 +17,11 @@ using Matrix = std::vector<std::vector<int>>;
 // One-based job numbers. Positive picks up (or visits a waypoint), negative delivers.
 using Route = std::vector<int>;
 using Result = std::tuple<bool, Amount, std::optional<Route>, std::uint64_t>;
+using Selection = std::pair<Amount, std::vector<int>>;
 using Refinement = std::pair<bool, std::optional<Route>>;
 using Row = std::array<Amount, 8>;
 
-enum class Kind { Optional, Accepted, Aboard, Waypoint };
+enum class Kind : std::uint8_t { Optional, Accepted, Aboard, Waypoint };
 
 struct Job {
     int pickup, delivery;
@@ -30,6 +31,7 @@ struct Job {
 };
 
 struct Problem {
+    static constexpr int maxTasks = 28;
     Matrix distance;
     int finish, horizon, jump, service, parcels;
     Amount capacity, budget;
@@ -46,6 +48,8 @@ struct Problem {
     int home(int system) const { return finish < 0 ? 0 : distance[system][finish]; }
     bool acceptedAtPickup(const Job& job) const { return rolling && job.kind == Kind::Optional; }
 
+    std::optional<Result> batches(Amount floor, double seconds) const;
+    std::optional<Selection> collateralBound(double seconds) const;
     Result exact(Amount floor, double seconds) const;
     Refinement shorten(const std::vector<int>& selected, int jumps, double seconds) const;
     std::optional<Route> construct(const std::vector<int>& ranked, double seconds) const;

@@ -19,7 +19,6 @@ from eve_courier_optimizer.domain import (
     ProofStatus,
     PublicCourierContract,
     SecurityBand,
-    SecurityPolicy,
     ThreatCategory,
     TravelTimeModel,
     cargo_capacity_to_units,
@@ -28,7 +27,7 @@ from eve_courier_optimizer.domain import (
 )
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
 from eve_courier_optimizer.routing.route_problem import RouteProblem
-from eve_courier_optimizer.routing.security import threat_avoided_systems
+from eve_courier_optimizer.routing.security import observed_security_policy
 from eve_courier_optimizer.routing.universe import Region, SdeMetadata, SolarSystem, UniverseGraph
 
 FIXTURE = Path(__file__).with_name("frozen_universe.json")
@@ -139,6 +138,11 @@ def _snapshot(payload: dict[str, Any]) -> ContractSnapshot:
     )
 
 
+def frozen_inputs() -> tuple[UniverseGraph, ContractSnapshot]:
+    payload = _load_fixture()
+    return _graph(payload), _snapshot(payload)
+
+
 def run_benchmark_scenarios(*, time_limit_seconds: float = 15.0) -> tuple[BenchmarkResult, ...]:
     payload = _load_fixture()
     graph = _graph(payload)
@@ -148,12 +152,6 @@ def run_benchmark_scenarios(*, time_limit_seconds: float = 15.0) -> tuple[Benchm
         categories = frozenset(
             ThreatCategory(str(value))
             for value in cast(list[Any], raw_scenario["threat_categories"])
-        )
-        avoids = threat_avoided_systems(
-            snapshot.gate_threat_events,
-            categories,
-            minimum_events=1,
-            exempt_system_ids=frozenset({1}),
         )
         constraints = PlanningConstraints(
             start_system_id=1,
@@ -165,19 +163,15 @@ def run_benchmark_scenarios(*, time_limit_seconds: float = 15.0) -> tuple[Benchm
             snapshot_time=snapshot.fetched_at,
             return_to_start=True,
             travel=TravelTimeModel(seconds_per_jump=75, service_seconds=30),
-            security=SecurityPolicy(
-                minimum_security=None,
+            security=observed_security_policy(
+                snapshot,
                 allowed_bands=frozenset(
                     SecurityBand(str(value))
                     for value in cast(list[Any], raw_scenario["security_bands"])
                 ),
-                threat_avoided_system_ids=avoids,
                 threat_categories=categories,
                 threat_min_events=1,
-                threat_intel_fetched_at=snapshot.threat_intel_fetched_at,
-                threat_window_seconds=snapshot.threat_window_seconds,
-                threat_gate_radius_m=snapshot.threat_gate_radius_m,
-                threat_coverage_region_ids=frozenset(snapshot.threat_coverage_region_ids),
+                exempt_system_ids=frozenset({1}),
             ),
         )
         started = time.perf_counter()

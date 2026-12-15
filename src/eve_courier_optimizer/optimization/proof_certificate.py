@@ -6,15 +6,17 @@ import hashlib
 import json
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
-from typing import Any
-
-from ortools.sat.python import cp_model
+from typing import TYPE_CHECKING, Any
 
 from eve_courier_optimizer.domain import OptimalityCertificate, ProofStatus, SolveResult
-from eve_courier_optimizer.optimization.models.system_tour import SystemRewardBound
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.security import security_policy_to_dict
 from eve_courier_optimizer.verification.route_replay import VerifiedRoute
+
+if TYPE_CHECKING:
+    from ortools.sat.python import cp_model
+
+    from eve_courier_optimizer.optimization.models.system_tour import SystemRewardBound
 
 
 def canonical_problem_sha256(problem: RouteProblem) -> str:
@@ -145,6 +147,10 @@ class SearchEvidence:
             self.incumbent = candidate
 
     @property
+    def finished(self) -> bool:
+        return self.proven_infeasible or self.reward_proven
+
+    @property
     def reward_proven(self) -> bool:
         return (
             self.incumbent is not None
@@ -188,7 +194,7 @@ def certify(
         if gap is not None and objective is not None
         else None,
         problem_sha256=canonical_problem_sha256(problem),
-        solver_name="Native route branch and bound"
+        solver_name="Native courier search"
         if native
         else ("Total reward bound" if trivial else "OR-Tools CP-SAT"),
         solver_version=solver_version,

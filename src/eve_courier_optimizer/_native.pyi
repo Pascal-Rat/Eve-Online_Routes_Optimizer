@@ -5,10 +5,13 @@ class Gates:
     def distances(self, source: int, targets: list[int], /) -> dict[int, int]: ...
 
 class Problem:
+    @property
+    def max_tasks(self) -> int: ...
     def __init__(
         self,
+        *,
         distance: list[list[int]],
-        jobs: list[tuple[int, int, int, int, int, int, int, int]],
+        jobs: Sequence[tuple[int, int, int, int, int, int, int, int]],
         finish: int,
         horizon: int,
         jump: int,
@@ -17,8 +20,11 @@ class Problem:
         cargo: int,
         collateral: int,
         rolling: bool,
-        /,
     ) -> None: ...
+    def collateral_bound(self, seconds: float, /) -> tuple[int, list[int]] | None: ...
+    def batches(
+        self, floor: int, seconds: float, /
+    ) -> tuple[bool, int, list[int] | None, int] | None: ...
     def exact(self, floor: int, seconds: float, /) -> tuple[bool, int, list[int] | None, int]: ...
     def shorten(
         self, selected: list[int], jumps: int, seconds: float, /

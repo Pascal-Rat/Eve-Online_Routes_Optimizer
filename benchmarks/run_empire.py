@@ -1,9 +1,4 @@
-"""Run the realistic frozen NPC-Empire courier benchmarks.
-
-Unlike ``run_frozen.py``'s tiny proof-regression universe, this benchmark preserves a real
-Tranquility public-contract observation.  It is intentionally opt-in because each profile normally
-gets a one-minute CP-SAT search budget.
-"""
+"""Prove the two reference rewards on a frozen Empire snapshot and its matching map."""
 
 from __future__ import annotations
 
@@ -19,7 +14,6 @@ from eve_courier_optimizer.domain import (
     PlanningConstraints,
     ProofStatus,
     SecurityBand,
-    SecurityPolicy,
     ThreatCategory,
     TravelTimeModel,
     cargo_capacity_to_units,
@@ -28,7 +22,7 @@ from eve_courier_optimizer.domain import (
 from eve_courier_optimizer.eve.snapshot_file import read_snapshot
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
 from eve_courier_optimizer.routing.route_problem import RouteProblem
-from eve_courier_optimizer.routing.security import threat_avoided_systems
+from eve_courier_optimizer.routing.security import observed_security_policy
 from eve_courier_optimizer.routing.universe import UniverseGraph
 
 FIXTURE = Path(__file__).with_name("empire_snapshot_2026-08-06.json")
@@ -115,12 +109,6 @@ def benchmark_constraints(
     profile: EmpireProfile,
 ) -> PlanningConstraints:
     jita = _jita_system_id(graph)
-    threat_avoids = threat_avoided_systems(
-        snapshot.gate_threat_events,
-        THREAT_CATEGORIES,
-        minimum_events=1,
-        exempt_system_ids=frozenset({jita}),
-    )
     return PlanningConstraints(
         start_system_id=jita,
         cargo_capacity_units=cargo_capacity_to_units(profile.cargo_m3),
@@ -129,17 +117,12 @@ def benchmark_constraints(
         snapshot_time=snapshot.fetched_at,
         return_to_start=True,
         travel=TravelTimeModel(seconds_per_jump=75, service_seconds=30),
-        security=SecurityPolicy(
-            minimum_security=None,
+        security=observed_security_policy(
+            snapshot,
             allowed_bands=profile.security_bands,
-            threat_avoided_system_ids=threat_avoids,
             threat_categories=THREAT_CATEGORIES,
             threat_min_events=1,
-            threat_intel_fetched_at=snapshot.threat_intel_fetched_at,
-            threat_window_seconds=snapshot.threat_window_seconds,
-            threat_gate_radius_m=snapshot.threat_gate_radius_m,
-            threat_coverage_region_ids=frozenset(snapshot.threat_coverage_region_ids),
-            threat_incomplete_region_ids=frozenset(snapshot.threat_incomplete_region_ids),
+            exempt_system_ids=frozenset({jita}),
         ),
     )
 

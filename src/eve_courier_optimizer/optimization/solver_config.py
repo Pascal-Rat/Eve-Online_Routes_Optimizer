@@ -5,8 +5,10 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-from ortools.sat.python import cp_model
+if TYPE_CHECKING:
+    from ortools.sat.python import cp_model
 
 
 class SearchBudget:
@@ -53,6 +55,8 @@ class SolverConfig:
     def solver(
         self, *, seconds: float | None = None, workers: int | None = None
     ) -> cp_model.CpSolver:
+        from ortools.sat.python import cp_model
+
         solver = cp_model.CpSolver()
         budget = self.max_time_seconds if seconds is None else seconds
         if budget is not None:

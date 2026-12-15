@@ -6,7 +6,7 @@
 namespace courier {
 namespace {
 using Mask = std::uint32_t;
-constexpr int slots = 28;
+constexpr int slots = Problem::maxTasks;
 struct Interrupted {};
 
 // The two masks identify every outstanding task in one fixed selection. Together with
@@ -30,7 +30,7 @@ class Search {
     std::array<Leg, slots> legs{};
     std::array<int, slots> forced{};
     std::array<Mask, 256> deliveries{};
-    std::array<int, 2 * slots> path{};
+    std::array<int, std::size_t{2} * slots> path{};
     std::array<Amount, slots> accepted{};
     std::uint64_t query = 0, states = 0;
     int jumpLimit = 0, jumpsUsed = 0, length = 0;
@@ -243,7 +243,7 @@ class Search {
     }
 
     Result run() {
-        bool complete = false;
+
         try {
             checkTime();
             if (p.mandatory > slots) throw Interrupted{};
@@ -255,11 +255,11 @@ class Search {
             std::iota(pool.begin(), pool.end(), p.mandatory);
             select(p.mandatory, pool, p.committed, p.budget - p.reserved);
             checkTime();
-            complete = true;
+            return {true, best, route, states};
         } catch (const Interrupted&) {
             // Neither timeouts nor mask exhaustion supply a proof.
+            return {false, best, route, states};
         }
-        return {complete, best, route, states};
     }
 };
 } // namespace

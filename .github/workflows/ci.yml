@@ -39,6 +39,7 @@ jobs:
       - run: pytest
       - run: PYTHONPATH=src python -m benchmarks.run_frozen --time-limit 10
       - run: PYTHONPATH=src python -m benchmarks.run_empire --time-limit 60
+      - run: python -m benchmarks.run_features
   browser:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -88,3 +89,13 @@ jobs:
       - run: python -m pip install -e ".[dev]"
       - run: python -c "from eve_courier_optimizer.backend import engine; assert engine is None"
       - run: pytest --no-cov
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e ".[dev,native]"
+      - run: bash tools/check_native.sh

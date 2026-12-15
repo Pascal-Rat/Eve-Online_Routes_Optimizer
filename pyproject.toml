@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "eve-courier-route-optimizer"
-version = "1.6.0"
+version = "1.6.1"
 description = "Proof-capable route optimization for EVE Online public courier contracts"
 readme = "README.md"
 license = "MIT"
@@ -29,6 +29,7 @@ Repository = "https://github.com/Pascal-Rat/Eve-Online_Routes_Optimizer"
 Issues = "https://github.com/Pascal-Rat/Eve-Online_Routes_Optimizer/issues"
 
 [project.optional-dependencies]
+native = ["clang-format==22.1.8", "clang-tidy==22.1.8", "pybind11>=2.13,<4"]
 browser = ["pytest-playwright>=0.7,<1"]
 dev = [
     "mypy>=1.15,<3",

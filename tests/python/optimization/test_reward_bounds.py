@@ -153,10 +153,6 @@ def test_dense_exact_solve_records_and_uses_bound_strengthening(
 ) -> None:
     monkeypatch.setattr("eve_courier_optimizer.backend.engine", None)
     # Exercise the system-master certificate; compact batch certificates have separate coverage.
-    monkeypatch.setattr(
-        "eve_courier_optimizer.optimization.search.haul_batches.solve_batches",
-        Mock(return_value=None),
-    )
     contracts = tuple(
         make_contract(now, contract_id, 101, 103, volume=1, collateral=1, reward=100)
         for contract_id in range(1, 21)

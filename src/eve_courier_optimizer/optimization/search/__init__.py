@@ -1,4 +1,4 @@
-"""Small exact solvers return a witness and a bound independently."""
+"""Native searches return a witness and a bound independently."""
 
 from dataclasses import dataclass
 
@@ -14,5 +14,3 @@ class SearchResult:
     complete: bool
     explored_states: int
     wall_time_seconds: float
-    cp_branches: int = 0
-    cp_conflicts: int = 0

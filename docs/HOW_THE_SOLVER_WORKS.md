@@ -21,13 +21,14 @@ That is the best possible haul because every combination containing A earns at m
 2. **Build a route.** Keep accepted jobs and required systems. Insert pickup and delivery
    pairs where they add the fewest jumps and fit the hold. **Before flight** reserves all
    collateral up front. **At pickup** checks listing expiry and reuses funds after delivery.
-3. **Prove the reward.** The C++ search discards combinations that cannot beat the best
-   verified route. For each promising set it checks possible stop orders, tracking cargo,
-   funds and deadlines. A trip can end at the start, at another system or anywhere.
-4. **Handle harder cases.** A shared lane can be solved in batches. For dense routes or
-   unfinished searches, OR-Tools can bound the reward with a simplified system tour.
-   The planner removes and reinserts jobs to try to reach that ceiling. If needed, CP-SAT
-   searches individual pickups and deliveries. A search limit alone never proves a result.
+3. **Prove the reward.** C++ groups jobs sharing one haul lane into trips. For collateral
+   locked up front, it can calculate the most the wallet could earn ignoring travel.
+   A verified route reaching that ceiling is optimal. Otherwise it searches job combinations
+   and stop orders, pruning those that cannot beat the current reward.
+4. **Handle harder cases.** The planner can load OR-Tools to bound reward with a simplified
+   tour of systems. C++ then tries to fit the proposed jobs. The full pickup and delivery
+   model handles portable builds, unsupported inputs and missing initial routes.
+   A timeout alone never proves a result.
 5. **Replay every candidate before accepting it.** Python independently checks the gate path,
    cargo, collateral, deadlines and reward. After proving the reward, the planner can try
    a shorter order for the same jobs.

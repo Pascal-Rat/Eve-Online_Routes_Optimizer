@@ -113,3 +113,33 @@ def test_loading_the_interfaces_does_not_initialize_the_solver() -> None:
         ],
         check=True,
     )
+
+
+def test_native_routes_do_not_load_ortools() -> None:
+    import subprocess
+    import sys
+
+    from eve_courier_optimizer import backend
+
+    if backend.engine is None:
+        return
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+from benchmarks.run_stress import prepare_case
+from eve_courier_optimizer.optimization import RouteOptimizer
+from eve_courier_optimizer.web.requests import read_solver_config
+
+for case in ("empire_dst", "empire_br_rolling", "corridor_capacity", "clustered_locked"):
+    graph, problem = prepare_case(case)
+    plan = RouteOptimizer(problem, graph, config=read_solver_config({})).solve()
+    assert plan.certificate.feasibility_verified
+    assert plan.certificate.best_bound_units == plan.total_reward_units
+    assert "ortools" not in sys.modules, case
+""",
+        ],
+        check=True,
+    )

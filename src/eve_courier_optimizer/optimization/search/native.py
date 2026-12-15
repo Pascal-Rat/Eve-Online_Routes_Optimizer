@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from enum import IntEnum
+from typing import NamedTuple
 
 from eve_courier_optimizer import backend
 from eve_courier_optimizer.domain import (
@@ -18,8 +19,6 @@ from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from eve_courier_optimizer.verification.route_replay import VerifiedRoute
 
-type JobRow = tuple[int, int, int, int, int, int, int, int]
-
 
 class _Kind(IntEnum):
     """Wire values from Kind in native/problem.hpp."""
@@ -30,8 +29,24 @@ class _Kind(IntEnum):
     WAYPOINT = 3
 
 
+class JobRow(NamedTuple):
+    """Ordered fields consumed by the C++ Job constructor."""
+
+    pickup: int
+    delivery: int
+    volume: int
+    collateral: int
+    reward: int
+    last_pickup: int
+    due: int
+    kind: _Kind
+
+
+MAX_SEARCH_SECONDS = 86_400.0
+
+
 def _seconds(deadline: float) -> float:
-    return min(86400.0, max(0.0, deadline - time.perf_counter()))
+    return min(MAX_SEARCH_SECONDS, max(0.0, deadline - time.perf_counter()))
 
 
 class NativeSearch:
@@ -79,7 +94,7 @@ class NativeSearch:
         for system in sorted(c.intermediate_waypoints):
             index = systems[system]
             visits[len(jobs) + 1] = PlannedWaypoint(system)
-            jobs.append((index, index, 0, 0, 0, horizon, horizon, _Kind.WAYPOINT))
+            jobs.append(JobRow(index, index, 0, 0, 0, horizon, horizon, _Kind.WAYPOINT))
         for job in ordered:
             cid = job.contract_id
             shipment = accepted.get(cid)
@@ -97,15 +112,15 @@ class NativeSearch:
             destination = systems[job.destination_system_id]
             origin = destination if kind == _Kind.ABOARD else systems[job.origin_system_id]
             jobs.append(
-                (
-                    origin,
-                    destination,
-                    job.volume_units,
-                    job.collateral_units,
-                    job.reward_units,
-                    min(expiry, horizon),
-                    min(due, horizon),
-                    kind,
+                JobRow(
+                    pickup=origin,
+                    delivery=destination,
+                    volume=job.volume_units,
+                    collateral=job.collateral_units,
+                    reward=job.reward_units,
+                    last_pickup=min(expiry, horizon),
+                    due=min(due, horizon),
+                    kind=kind,
                 )
             )
             if kind != _Kind.ABOARD:
@@ -116,16 +131,16 @@ class NativeSearch:
         finish = c.terminal_system_id
         try:
             engine = backend.engine.Problem(
-                matrix,
-                jobs,
-                systems[finish] if finish is not None else -1,
-                horizon,
-                c.travel.seconds_per_jump,
-                c.travel.service_seconds,
-                parcel_limit if parcel_limit is not None else len(jobs),
-                c.cargo_capacity_units,
-                c.collateral_budget_units,
-                rolling,
+                distance=matrix,
+                jobs=jobs,
+                finish=systems[finish] if finish is not None else -1,
+                horizon=horizon,
+                jump=c.travel.seconds_per_jump,
+                service=c.travel.service_seconds,
+                parcels=parcel_limit if parcel_limit is not None else len(jobs),
+                cargo=c.cargo_capacity_units,
+                collateral=c.collateral_budget_units,
+                rolling=rolling,
             )
         except (ValueError, TypeError, OverflowError):
             # Incomplete, asymmetric or out-of-range data goes to the general solver intact.
@@ -156,12 +171,36 @@ class NativeSearch:
             else VerifiedRoute.verify(self.problem, self.graph, *self.decode(route))
         )
 
+    def collateral_bound(self, seconds: float) -> tuple[int, tuple[int, ...]] | None:
+        result = self.engine.collateral_bound(seconds)
+        if result is None:
+            return None
+        ceiling, indices = result
+        by_index = {index: cid for cid, index in self.optional.items()}
+        ids = tuple(by_index[index] for index in indices)
+        return ceiling, ids
+
+    def _floor(self, incumbent: VerifiedRoute | None) -> int:
+        if incumbent is None:
+            return -1
+        incumbent.require_problem(self.problem)
+        return incumbent.quality[0]
+
+    def batches(self, incumbent: VerifiedRoute | None, seconds: float) -> SearchResult | None:
+        start = time.perf_counter()
+        result = self.engine.batches(self._floor(incumbent), seconds)
+        return self._result(start, result) if result is not None else None
+
     def exact(self, incumbent: VerifiedRoute | None, seconds: float) -> SearchResult:
         start = time.perf_counter()
-        if incumbent:
-            incumbent.require_problem(self.problem)
-        floor = incumbent.quality[0] if incumbent else -1
-        complete, reward, route, states = self.engine.exact(floor, seconds)
+        return self._result(
+            start, self.engine.exact(self._floor(incumbent), min(MAX_SEARCH_SECONDS, seconds))
+        )
+
+    def _result(
+        self, start: float, result: tuple[bool, int, list[int] | None, int]
+    ) -> SearchResult:
+        complete, reward, route, states = result
         visits, ids = self.decode(route) if route is not None else ((), ())
         return SearchResult(
             reward if route is not None else None,
@@ -173,12 +212,24 @@ class NativeSearch:
             time.perf_counter() - start,
         )
 
+    def prefers_system_tour(self, incumbent: VerifiedRoute) -> bool:
+        return len(self.problem.contracts) > self.engine.max_tasks and len(
+            self.problem.endpoint_system_ids
+        ) <= len(incumbent.selected_contract_ids)
+
+    def fits_task_mask(self, incumbent: VerifiedRoute) -> bool:
+        # The mask holds one slot per selected job or mandatory task, not per candidate.
+        mandatory = len(self.problem.active_shipments) + len(
+            self.problem.constraints.intermediate_waypoints
+        )
+        return len(incumbent.selected_contract_ids) + mandatory <= self.engine.max_tasks
+
     def shorten(self, incumbent: VerifiedRoute, seconds: float) -> tuple[VerifiedRoute, bool]:
         """Minimize jumps for a fixed manifest without changing its reward proof."""
         incumbent.require_problem(self.problem)
         selected = sorted(self.optional[cid] for cid in incumbent.selected_contract_ids)
         jumps = sum(len(leg.jump_path) - 1 for leg in incumbent.simulation.travel_legs)
-        complete, route = self.engine.shorten(selected, jumps, seconds)
+        complete, route = self.engine.shorten(selected, jumps, min(MAX_SEARCH_SECONDS, seconds))
         if route is None:
             return incumbent, complete
         shorter = VerifiedRoute.verify(self.problem, self.graph, *self.decode(route))

@@ -1,4 +1,5 @@
 include native/*.hpp native/*.cpp
+include .clang-format .clang-tidy tools/check_native.sh
 include SECURITY.md THIRD_PARTY_NOTICES.md
 include docs/BENCHMARKS.md docs/HOW_THE_SOLVER_WORKS.md
 include docs/assets/ui-planner.png

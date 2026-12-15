@@ -28,9 +28,14 @@ python -m pip install -e ".[dev]"
 python -m pytest
 python -m benchmarks.run_frozen --time-limit 10
 python -m benchmarks.run_empire --time-limit 60 --workers 4
+python -m benchmarks.run_features
 ```
 
-Both benchmarks require a verified route and a proof over all eligible jobs.
+The feature checks compare gate paths, rewards and flight times with individual rules
+enabled and disabled. They replay recorded threats and cannot predict future camps.
+
+On Linux, install `.[dev,native]` and run `bash tools/check_native.sh` for formatting,
+static analysis and tests under AddressSanitizer and UndefinedBehaviorSanitizer.
 
 | Snapshot | Deep space transport | Blockade runner |
 | --- | ---: | ---: |

@@ -3,7 +3,6 @@ from __future__ import annotations
 import random
 from dataclasses import replace
 from datetime import datetime, timedelta
-from unittest.mock import Mock
 
 import pytest
 
@@ -210,10 +209,6 @@ def test_event_search_handles_higher_order_cargo_infeasibility(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("eve_courier_optimizer.backend.engine", None)
-    monkeypatch.setattr(
-        "eve_courier_optimizer.optimization.search.haul_batches.solve_batches",
-        Mock(return_value=None),
-    )
     contracts = tuple(
         make_contract(
             now,

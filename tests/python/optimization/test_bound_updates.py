@@ -6,7 +6,6 @@ import math
 import random
 from datetime import datetime
 from itertools import product
-from unittest.mock import Mock
 
 import pytest
 from ortools.sat.python import cp_model
@@ -16,7 +15,6 @@ from eve_courier_optimizer.domain import ProofStatus
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
 from eve_courier_optimizer.optimization.models.reward import RewardBoundRecorder
 from eve_courier_optimizer.optimization.models.system_tour import SystemTourModel
-from eve_courier_optimizer.optimization.search.haul_batches import solve_batches
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from tests.support.scenarios import make_contract, make_snapshot
@@ -93,21 +91,7 @@ def test_unknown_route_keeps_bound_and_independently_verified_incumbent(
     assert result.certificate.status is ProofStatus.FEASIBLE_NOT_PROVEN
 
 
-@pytest.mark.parametrize("presolve", [False, True])
-def test_unknown_batch_keeps_bound_without_inventing_a_route(
-    bound_problem: RouteProblem, monkeypatch: pytest.MonkeyPatch, presolve: bool
-) -> None:
-    interrupt_before_solution(monkeypatch, presolve=presolve)
-    result = solve_batches(bound_problem, max_time_seconds=2)
-    assert result is not None
-    assert result.objective_units is None
-    assert result.visits == ()
-    assert result.selected_contract_ids == ()
-    assert not result.complete
-    assert result.upper_bound_units == (None if presolve else 100)
-
-
-@pytest.mark.parametrize("stage", ["route", "master", "batch"])
+@pytest.mark.parametrize("stage", ["route", "master"])
 def test_bound_event_can_close_proof_without_a_solver_solution(
     now: datetime,
     tiny_graph: UniverseGraph,
@@ -150,11 +134,6 @@ def test_bound_event_can_close_proof_without_a_solver_solution(
     monkeypatch.setattr(cp_model.CpSolver, "solve", interrupted)
     # Exercise each CP-SAT stage independently of the native proof.
     monkeypatch.setattr("eve_courier_optimizer.backend.engine", None)
-    if stage == "master":
-        monkeypatch.setattr(
-            "eve_courier_optimizer.optimization.search.haul_batches.solve_batches",
-            Mock(return_value=None),
-        )
     result = RouteOptimizer(
         problem,
         tiny_graph,
@@ -164,10 +143,7 @@ def test_bound_event_can_close_proof_without_a_solver_solution(
     assert result.total_reward_units == result.certificate.best_bound_units == 100
     assert result.certificate.status is ProofStatus.PROVEN_OPTIMAL
     assert result.certificate.feasibility_verified
-    if stage == "batch":
-        assert result.certificate.solver_status == "BATCH_OPTIMAL"
-        assert result.certificate.system_relaxation_status is None
-    elif stage == "master":
+    if stage == "master":
         assert result.certificate.system_relaxation_status == "UNKNOWN"
     else:
         assert result.certificate.solver_status == "UNKNOWN_WITH_INCUMBENT"

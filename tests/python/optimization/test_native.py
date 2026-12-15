@@ -357,3 +357,126 @@ def test_shortening_keeps_the_manifest_and_respects_the_budget(
     assert complete and shorter.simulation.finish_seconds == 44
     assert shorter.selected_contract_ids == incumbent.selected_contract_ids
     assert shorter.quality[0] == incumbent.quality[0]
+
+
+@native
+def test_wallet_bound_matches_all_subsets_and_reserves_active_collateral(
+    now: datetime, tiny_graph: UniverseGraph
+) -> None:
+    rng = random.Random(406)
+    active = ActiveShipment(
+        RoutableContract.resolve(
+            make_contract(now, 99, 101, 102, volume=1, collateral=13, reward=41), 1, 2
+        ),
+        now + timedelta(hours=1),
+        picked=True,
+    )
+    for _ in range(50):
+        items = tuple(
+            make_contract(
+                now,
+                i,
+                101,
+                102 if i % 2 else 103,
+                collateral=3 * rng.randint(0, 20),
+                reward=rng.randint(0, 90),
+            )
+            for i in range(1, 9)
+        )
+        problem = RouteProblem.from_snapshot(
+            make_snapshot(now, *items),
+            tiny_graph,
+            constraints(now, collateral=94),
+            active_shipments=(active,),
+        )
+        engine = NativeSearch.prepare(problem, tiny_graph)
+        assert engine is not None
+        bound = engine.collateral_bound(1)
+        if sum(item.collateral_units for item in items) <= 81:
+            assert bound is None
+            continue
+        assert bound is not None
+        ceiling, ids = bound
+        chosen = [item for item in items if item.contract_id in ids]
+        assert sum(item.collateral_units for item in chosen) <= 81
+        assert ceiling == 41 + sum(item.reward_units for item in chosen)
+        optimum = max(
+            sum(item.reward_units for i, item in enumerate(items) if mask & (1 << i))
+            for mask in range(1 << len(items))
+            if sum(item.collateral_units for i, item in enumerate(items) if mask & (1 << i)) <= 81
+        )
+        assert ceiling == 41 + optimum
+
+
+@native
+def test_wallet_relaxation_declines_rolling_timeouts_and_oversized_tables(
+    now: datetime, tiny_graph: UniverseGraph
+) -> None:
+    for mode, scale, seconds in (
+        (CollateralMode.ROLLING, 1, 1),
+        (CollateralMode.LOCKED, 1, 0),
+        (CollateralMode.LOCKED, 10**9, 1),
+    ):
+        jobs = (
+            make_contract(now, 1, 101, 102, collateral=60 * scale),
+            make_contract(now, 2, 102, 103, collateral=60 * scale + 1),
+        )
+        problem = RouteProblem.from_snapshot(
+            make_snapshot(now, *jobs),
+            tiny_graph,
+            constraints(now, collateral=100 * scale, mode=mode),
+        )
+        engine = NativeSearch.prepare(problem, tiny_graph)
+        assert engine is not None
+        assert engine.collateral_bound(seconds) is None
+
+
+@native
+def test_infeasible_wallet_proposal_does_not_prove_a_route(
+    now: datetime, tiny_graph: UniverseGraph
+) -> None:
+    snapshot = make_snapshot(
+        now,
+        make_contract(now, 1, 101, 103, volume=80, collateral=50, reward=700),
+        make_contract(now, 2, 101, 102, volume=80, collateral=50, reward=600),
+        make_contract(now, 3, 101, 102, collateral=70, reward=100),
+    )
+    p = RouteProblem.from_snapshot(
+        snapshot, tiny_graph, constraints(now, horizon=45, collateral=100)
+    )
+    engine = NativeSearch.prepare(p, tiny_graph)
+    assert engine is not None
+    bound = engine.collateral_bound(1)
+    assert bound is not None and bound[0] == 1300
+    result = RouteOptimizer(p, tiny_graph).solve()
+    assert result.certificate.feasibility_verified
+    assert result.total_reward_units == result.certificate.best_bound_units == 700
+
+
+@native
+def test_unproven_native_route_keeps_the_bound_without_running_the_event_model(
+    now: datetime, tiny_graph: UniverseGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from eve_courier_optimizer.optimization.search import SearchResult
+
+    def interrupted(
+        engine: NativeSearch, incumbent: VerifiedRoute | None, seconds: float
+    ) -> SearchResult:
+        return SearchResult(None, None, (), (), False, 0, 0.001)
+
+    def unexpected(*args: object, **kwargs: object) -> None:
+        raise AssertionError("a supported route should not build the full event model")
+
+    monkeypatch.setattr(NativeSearch, "exact", interrupted)
+    monkeypatch.setattr(
+        "eve_courier_optimizer.optimization.models.pickup_delivery.PickupDeliveryModel", unexpected
+    )
+    items = (make_contract(now, 1, 101, 103, volume=80), make_contract(now, 2, 101, 102, volume=80))
+    p = RouteProblem.from_snapshot(
+        make_snapshot(now, *items), tiny_graph, constraints(now, horizon=45)
+    )
+    plan = RouteOptimizer(p, tiny_graph).solve()
+    assert plan.certificate.feasibility_verified
+    assert plan.total_reward_units == 500
+    assert plan.certificate.best_bound_units == 1000
+    assert plan.certificate.solver_status == "NATIVE_LIMIT"

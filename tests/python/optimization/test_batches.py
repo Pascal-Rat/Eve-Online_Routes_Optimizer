@@ -8,15 +8,18 @@ from unittest.mock import Mock
 import pytest
 from ortools.sat.python import cp_model
 
+from eve_courier_optimizer import backend
 from eve_courier_optimizer.domain import ActiveShipment, CollateralMode, TravelTimeModel
 from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
-from eve_courier_optimizer.optimization.search.haul_batches import solve_batches
+from eve_courier_optimizer.optimization.search.native import NativeSearch
 from eve_courier_optimizer.routing.route_problem import RouteProblem
 from eve_courier_optimizer.routing.universe import UniverseGraph
 from eve_courier_optimizer.verification.exhaustive_optimum import solve_exhaustively
 from eve_courier_optimizer.verification.route_replay import simulate_and_verify
 from tests.support.scenarios import make_contract, make_snapshot
 from tests.support.scenarios import reward_constraints as constraints
+
+pytestmark = pytest.mark.skipif(backend.engine is None, reason="native lane search")
 
 
 def test_batches_match_exhaustive_optima_across_route_shapes(
@@ -48,7 +51,9 @@ def test_batches_match_exhaustive_optima_across_route_shapes(
             travel=TravelTimeModel(10, rng.choice((0, 2, 5))),
         )
         p = RouteProblem.from_snapshot(make_snapshot(now, *items), tiny_graph, c)
-        answer = solve_batches(p, max_time_seconds=2)
+        native = NativeSearch.prepare(p, tiny_graph)
+        assert native is not None
+        answer = native.batches(None, 2)
         if not p.contracts:
             assert answer is None
             continue
@@ -68,32 +73,33 @@ def test_batch_guards_preserve_general_solver_cases(
     p = RouteProblem.from_snapshot(
         make_snapshot(now, make_contract(now, 1, 101, 103)), tiny_graph, constraints(now)
     )
+
+    def unsupported(problem: RouteProblem) -> bool:
+        engine = NativeSearch.prepare(problem, tiny_graph)
+        return engine is None or engine.batches(None, 1) is None
+
     for c in (
         replace(p.constraints, collateral_mode=CollateralMode.ROLLING),
         replace(p.constraints, horizon_seconds=86_401),
         replace(p.constraints, required_system_ids=frozenset({2})),
         replace(p.constraints, return_to_start=False, finish_system_id=3, horizon_seconds=1),
     ):
-        assert solve_batches(replace(p, constraints=c), max_time_seconds=1) is None
+        assert unsupported(replace(p, constraints=c))
     active = ActiveShipment(p.contracts[0], now + timedelta(hours=1), picked=True)
-    assert solve_batches(replace(p, active_shipments=(active,)), max_time_seconds=1) is None
+    assert unsupported(replace(p, contracts=(), active_shipments=(active,)))
     for items in (
         (make_contract(now, 1, 101, 101),),
         (make_contract(now, 1, 101, 103), make_contract(now, 2, 102, 103)),
     ):
-        assert (
-            solve_batches(
-                RouteProblem.from_snapshot(
-                    make_snapshot(now, *items), tiny_graph, constraints(now)
-                ),
-                max_time_seconds=1,
-            )
-            is None
+        assert unsupported(
+            RouteProblem.from_snapshot(make_snapshot(now, *items), tiny_graph, constraints(now))
         )
-    answer = solve_batches(p, max_time_seconds=1e-12)
+    engine = NativeSearch.prepare(p, tiny_graph)
+    assert engine is not None
+    answer = engine.batches(None, 0)
     assert answer is not None and not answer.complete and answer.upper_bound_units is None
     with pytest.raises(ValueError):
-        solve_batches(p, max_time_seconds=0)
+        engine.batches(None, -1)
 
 
 def test_dense_batch_proof_avoids_full_event_model(
@@ -117,51 +123,16 @@ def test_dense_batch_proof_avoids_full_event_model(
         p, tiny_graph, config=SolverConfig(minimize_finish_time_after_proof=False)
     ).solve()
     assert result.certificate.status.value == "proven_optimal"
-    assert result.certificate.solver_status == "BATCH_OPTIMAL"
+    assert result.certificate.solver_status == "NATIVE_BATCH_OPTIMAL"
     assert result.certificate.feasibility_verified and result.certificate.scope_untruncated
 
 
-def test_unknown_batch_response_has_no_default_zero_ceiling(
-    now: datetime,
-    tiny_graph: UniverseGraph,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    p = RouteProblem.from_snapshot(
-        make_snapshot(now, make_contract(now, 1, 101, 103)), tiny_graph, constraints(now)
-    )
-    monkeypatch.setattr(cp_model.CpSolver, "solve", Mock(return_value=cp_model.UNKNOWN))
-    answer = solve_batches(p, max_time_seconds=1)
-    assert answer is not None and not answer.complete and answer.upper_bound_units is None
+def test_native_corridor_proof_uses_no_cp_sat(monkeypatch: pytest.MonkeyPatch) -> None:
+    from benchmarks.run_stress import prepare_case
 
-
-def test_batch_witness_and_ceiling_survive_unknown_master(
-    now: datetime,
-    tiny_graph: UniverseGraph,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from eve_courier_optimizer.optimization.models.system_tour import SystemRewardBound
-
-    p = RouteProblem.from_snapshot(
-        make_snapshot(
-            now, *(make_contract(now, i, 101, 103, volume=40, reward=i) for i in range(1, 21))
-        ),
-        tiny_graph,
-        replace(constraints(now, horizon=100), collateral_budget_units=10000),
-    )
-    answer = solve_batches(p, max_time_seconds=2)
-    assert answer is not None and answer.upper_bound_units is not None
-    partial = replace(answer, complete=False, upper_bound_units=answer.upper_bound_units + 1)
-    monkeypatch.setattr(
-        "eve_courier_optimizer.optimization.search.haul_batches.solve_batches",
-        Mock(return_value=partial),
-    )
-    monkeypatch.setattr(
-        "eve_courier_optimizer.optimization.models.system_tour.SystemTourModel.solve",
-        Mock(return_value=SystemRewardBound("UNKNOWN", None, None, 0.0, 0, 0, 2)),
-    )
-    monkeypatch.setattr(RouteOptimizer, "_search_events", Mock())
-    result = RouteOptimizer(p, tiny_graph, config=SolverConfig(max_time_seconds=1)).solve()
+    graph, problem = prepare_case("corridor_capacity")
+    monkeypatch.setattr(cp_model.CpSolver, "solve", Mock(side_effect=AssertionError))
+    result = RouteOptimizer(problem, graph, config=SolverConfig(max_time_seconds=5)).solve()
     assert result.certificate.feasibility_verified
-    assert result.certificate.best_bound_units == partial.upper_bound_units
-    assert result.total_reward_units == partial.objective_units
-    assert result.certificate.status.value == "feasible_not_proven"
+    assert result.certificate.solver_status == "NATIVE_BATCH_OPTIMAL"
+    assert result.total_reward_units == result.certificate.best_bound_units == 7371

@@ -20,7 +20,7 @@ SDE_URL_TEMPLATE: Final = (
     "https://developers.eveonline.com/static-data/tranquility/"
     "eve-online-static-data-{build_number}-jsonl.zip"
 )
-USER_AGENT: Final = "eve-courier-route-optimizer/1.6.0 (+local EVE route planning)"
+USER_AGENT: Final = "eve-courier-route-optimizer/1.6.1 (+local EVE route planning)"
 
 
 @dataclass(frozen=True, slots=True)
