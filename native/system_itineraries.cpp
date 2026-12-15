@@ -1,9 +1,9 @@
 #include "system_itineraries.hpp"
 #include "itinerary_assignment.hpp"
 #include "itinerary_bounds.hpp"
-#include <atomic>
 #include <future>
 #include <map>
+#include <mutex>
 #include <thread>
 
 namespace courier {
@@ -83,12 +83,26 @@ bool enumerateHalves(Groups& groups, const IndexedRouteProblem& problem, const E
                      std::span<const WeightedPartition> cuts, int legs, int jumps,
                      Clock::time_point deadline) {
     auto edges = elementaryLegs(problem.distance, cuts);
+    // An odd tour has one longer half. Only index that extra leg when
+    // its midpoint is reachable with one fewer leg. A bipartite map,
+    // for example, admits only even return trips.
+    std::array<bool, maxSystems> midpoint{};
+    midpoint[0] = true;
+    for (int step = 0; step < legs / 2; ++step) {
+        std::array<bool, maxSystems> reachable{};
+        for (int u = 0; u < int(edges.size()); ++u)
+            if (midpoint[u])
+                for (const auto& edge : edges[u])
+                    reachable[edge.to] = true;
+        midpoint = reachable;
+    }
     HalfPath path{};
     std::size_t stored = 0;
     auto extend = [&](auto& self, HalfKey key, ReachableJobs forward,
                       ReachableJobs backward) -> bool {
         const int u = key.system, i = key.legs;
         if (key.jumps + problem.distance[u][0] > jumps) return true;
+        if (i > legs / 2 && !midpoint[u]) return true;
         if (++stored % 1024 == 0 && Clock::now() >= deadline) throw SearchTimeout{};
         // A memory safeguard for the path index. Fall back to the streaming
         // manifest search without removing jobs or shortening the horizon.
@@ -163,40 +177,42 @@ void searchMatchingHalves(const Join& join, const IndexedRouteProblem& problem,
 RewardSearchResult searchJoins(const IndexedRouteProblem& problem, const Endpoints& jobs,
                                std::span<const Join> joins, Amount floor,
                                Clock::time_point deadline, int workers) {
-    // Each worker owns its incumbent. Every pair of groups must finish
-    // before the best of those incumbents is a proof.
-    std::atomic<std::size_t> next = 0;
+    // Publish improvements between groups. Workers search independently
+    // inside a group, so the inner loop never needs synchronization.
+    std::mutex queue;
+    std::size_t next = 0;
+    BestRoute best{floor, std::nullopt, 0, deadline};
+    bool complete = true;
     auto run = [&] {
-        BestRoute best{floor, std::nullopt, 0, deadline};
-        bool complete = true;
-        try {
-            for (;;) {
-                auto i = next.fetch_add(1);
-                if (i >= joins.size()) break;
+        std::unique_lock lock(queue);
+        while (complete && next < joins.size()) {
+            const auto& group = joins[next++];
+            BestRoute local{best.reward, std::nullopt, 0, deadline};
+            lock.unlock();
+            bool finished = true;
+            try {
                 if (Clock::now() >= deadline) throw SearchTimeout{};
-                searchMatchingHalves(joins[i], problem, jobs, best);
+                searchMatchingHalves(group, problem, jobs, local);
+            } catch (const SearchTimeout&) {
+                finished = false;
             }
-        } catch (const SearchTimeout&) {
-            complete = false;
+            lock.lock();
+            complete &= finished;
+            best.states += local.states;
+            if (local.reward > best.reward) {
+                best.reward = local.reward;
+                best.visits = std::move(local.visits);
+            }
         }
-        return RewardSearchResult{complete, best.reward, std::move(best.visits), best.states};
     };
-    std::vector<std::future<RewardSearchResult>> pending;
+    std::vector<std::future<void>> pending;
     int count = std::min({workers, int(joins.size()), int(std::thread::hardware_concurrency())});
     for (int i = 1; i < count; ++i)
         pending.push_back(std::async(std::launch::async, run));
-    auto result = run();
-    auto& [complete, reward, route, states] = result;
-    for (auto& task : pending) {
-        auto [done, value, visits, checked] = task.get();
-        complete &= done;
-        states += checked;
-        if (value > reward) {
-            reward = value;
-            route = std::move(visits);
-        }
-    }
-    return result;
+    run();
+    for (auto& task : pending)
+        task.get();
+    return {complete, best.reward, std::move(best.visits), best.states};
 }
 } // namespace
 } // namespace itinerary

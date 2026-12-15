@@ -94,16 +94,20 @@ def test_search_proves_clustered_and_rolling_stress_rewards(
     assert result.total_reward_units == result.certificate.best_bound_units == reward_floor
 
 
-def test_clustered_rolling_proves_reward_with_all_contracts_in_scope() -> None:
+# Seed 21 allows up to 23 legs, but the grid admits only even return trips.
+@pytest.mark.parametrize(("seed", "optimum"), [(17, 25_330), (21, 21_398)])
+def test_clustered_rolling_proves_reward_with_all_contracts_in_scope(
+    seed: int, optimum: int
+) -> None:
     from benchmarks.run_stress import prepare_case
     from eve_courier_optimizer.optimization import RouteOptimizer, SolverConfig
 
-    graph, problem = prepare_case("clustered_rolling", seed=17)
+    graph, problem = prepare_case("clustered_rolling", seed=seed)
     plan = RouteOptimizer(
         problem,
         graph,
         config=SolverConfig(
-            random_seed=17,
+            random_seed=seed,
             num_workers=4,
             max_time_seconds=45,
             minimize_finish_time_after_proof=False,
@@ -111,7 +115,7 @@ def test_clustered_rolling_proves_reward_with_all_contracts_in_scope() -> None:
     ).solve()
     assert plan.certificate.status is ProofStatus.PROVEN_OPTIMAL
     assert plan.certificate.feasibility_verified and plan.certificate.scope_untruncated
-    assert plan.certificate.best_bound_units == plan.total_reward_units == 25_330
+    assert plan.certificate.best_bound_units == plan.total_reward_units == optimum
 
 
 @pytest.mark.parametrize(
