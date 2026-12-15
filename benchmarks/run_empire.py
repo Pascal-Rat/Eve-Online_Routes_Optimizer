@@ -82,7 +82,7 @@ PROFILES = (
         cargo_m3=Decimal("62500"),
         collateral_isk=Decimal("10000000000"),
         security_bands=frozenset({SecurityBand.HIGH}),
-        expected_eligible=96,
+        expected_eligible=87,
         expected_reward_isk="58000000",
     ),
     EmpireProfile(
@@ -90,7 +90,7 @@ PROFILES = (
         cargo_m3=Decimal("13000"),
         collateral_isk=Decimal("5000000000"),
         security_bands=frozenset({SecurityBand.HIGH, SecurityBand.LOW}),
-        expected_eligible=48,
+        expected_eligible=46,
         expected_reward_isk="25651527",
     ),
 )

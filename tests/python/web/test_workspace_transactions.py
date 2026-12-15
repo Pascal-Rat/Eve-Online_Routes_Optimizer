@@ -299,3 +299,62 @@ def test_corrupt_authoritative_execution_is_never_replaced_with_an_empty_trip(
     with pytest.raises(ValueError):
         PlanningWorkspace(planned.graph, EsiClient(), planned.workspace)
     assert planned.store.path.read_bytes() == before
+
+
+def test_rejected_rolling_replan_never_becomes_live_after_restart(
+    now: datetime, tiny_graph: UniverseGraph, tmp_path: Path
+) -> None:
+    from eve_courier_optimizer.web.operations import ProposedPlan
+    from tests.support.scenarios import make_contract, make_snapshot
+
+    clock = MutableClock(now)
+    app = PlanningWorkspace(tiny_graph, EsiClient(), tmp_path, clock=clock)
+    first = make_snapshot(now, make_contract(now, 1, 101, 102))
+    app.publish(ScanObservation(first), expected_revision=app.revision)
+    app.solve({**planning_payload(), "collateral_mode": "rolling"})
+    app.start_execution(proposal_input(app))
+    assert app.trip is not None
+    applied = app.artifact("plan.json")
+    latest = make_snapshot(now, make_contract(now, 2, 101, 103))
+    proposed = app.planner.replan(latest, app.trip, at=now)
+    app.publish(ProposedPlan(latest, proposed), expected_revision=app.revision)
+    assert app.snapshot == latest
+    clock.value = app.trip.session_deadline - timedelta(seconds=35)
+    with pytest.raises(ValueError, match="departure revalidation"):
+        app.start_execution(proposal_input(app))
+    with pytest.raises(ValueError, match="apply a route"):
+        app.record_action({"action": "pickup", "contract_id": 2})
+
+    restored = PlanningWorkspace(tiny_graph, EsiClient(), tmp_path, clock=clock)
+    assert restored.proposal_id is None and restored.snapshot == first
+    assert restored.artifact("plan.json") == applied
+    with pytest.raises(ValueError, match="apply a route"):
+        restored.record_action({"action": "pickup", "contract_id": 2})
+    restored.record_action({"action": "pickup", "contract_id": 1})
+    assert restored.trip is not None and restored.trip.active_shipments[0].picked
+
+
+def test_recording_progress_restores_applied_route_and_discards_the_preview(
+    planned: PlanningWorkspace,
+) -> None:
+    planned.start_execution(proposal_input(planned, {"confirm_locked_acceptance": True}))
+    original = planned.artifact("plan.json")
+    planned.replan({"refresh": False})
+    assert planned.artifact("plan.json") != original
+    response = planned.record_action({"action": "pickup", "contract_id": 9001})
+    assert response["proposal_id"] is None
+    assert response.get("plan") == planned.plan_payload
+    assert planned.artifact("plan.json") == original
+
+
+def test_legacy_workspace_preserves_trip_but_cannot_promote_an_ambiguous_route(
+    planned: PlanningWorkspace,
+) -> None:
+    planned.start_execution(proposal_input(planned, {"confirm_locked_acceptance": True}))
+    payload = json.loads(planned.store.path.read_text())
+    payload["schema_version"] = 1
+    planned.store.path.write_text(json.dumps(payload))
+    restored = PlanningWorkspace(planned.graph, planned.esi, planned.workspace, clock=planned.clock)
+    assert restored.status()["warnings"] and restored.plan_payload is None
+    assert restored.trip == planned.trip
+    restored.record_action({"action": "pickup", "contract_id": 9001})

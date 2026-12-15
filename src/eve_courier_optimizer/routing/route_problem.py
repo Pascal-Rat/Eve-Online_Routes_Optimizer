@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
@@ -141,34 +142,29 @@ class RouteProblem:
         return None if jumps is None else jumps * self.constraints.travel.seconds_per_jump
 
     def restrict_contracts(self, selected_contract_ids: tuple[int, ...]) -> RouteProblem:
-        """Keep only one optional contract set while preserving every mandatory route constraint.
-
-        Optional courier feasibility is downward-closed. Removing optional pickup/delivery pairs can
-        only remove service time, cargo, collateral, and parcel load. The jump matrix is a metric
-        closure, so shortcutting deleted actions never lengthens travel. Mandatory waypoints, active
-        shipments and the required finish remain in the problem. Therefore, if a reduced set C is
-        infeasible, every full-universe selection containing C is infeasible too.
-        """
-
-        selected_contract_id_set = frozenset(selected_contract_ids)
-        known_contract_ids = {contract.contract_id for contract in self.contracts}
-        unknown_contract_ids = tuple(sorted(selected_contract_id_set - known_contract_ids))
-        if unknown_contract_ids:
+        """Restrict the optional search universe. A proof then covers only that subset."""
+        selected = set(selected_contract_ids)
+        available = {job.contract_id for job in self.contracts}
+        unknown = selected - available
+        if unknown:
             raise ValueError(
-                f"reduced exact selection contains unknown contract IDs: {unknown_contract_ids}"
+                f"reduced exact selection contains unknown contract IDs: {sorted(unknown)}"
             )
-        selected_contracts = tuple(
-            contract
-            for contract in self.contracts
-            if contract.contract_id in selected_contract_id_set
-        )
-        selected_contract_scores = tuple(
-            score for score in self.scores if score.contract.contract_id in selected_contract_id_set
+        if selected == available:
+            return self
+
+        reductions = Counter(dict(self.scope.heuristic_reductions))
+        reductions["restricted_selection"] += len(available) - len(selected)
+        scope = replace(
+            self.scope,
+            eligible_contracts=len(selected),
+            heuristic_reductions=tuple(sorted(reductions.items())),
         )
         return replace(
             self,
-            contracts=selected_contracts,
-            scores=selected_contract_scores,
+            scope=scope,
+            contracts=tuple(job for job in self.contracts if job.contract_id in selected),
+            scores=tuple(score for score in self.scores if score.contract.contract_id in selected),
         )
 
 

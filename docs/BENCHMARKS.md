@@ -30,11 +30,14 @@ python -m pytest
 python -m benchmarks.run_frozen --time-limit 10
 python -m benchmarks.run_empire --time-limit 60 --workers 4
 python -m benchmarks.run_features
+python -m benchmarks.run_boundaries
 python -m benchmarks.run_startup
 ```
 
-The feature checks compare gate paths, rewards and flight times with individual rules
-enabled and disabled. They replay recorded threats and cannot predict future camps.
+The boundary checks exercise search limits and verify that an impossible listing leaves
+the same jobs, distances and optimal reward. Feature checks compare gate paths, rewards
+and flight times with individual rules enabled and disabled. They replay recorded threats
+and cannot predict future camps.
 Run the startup command in fresh processes to measure the native solver load separately
 from model construction and search.
 
@@ -53,13 +56,14 @@ python -m benchmarks.measure_pipeline --input-seeds 9302 9304 9305 9307 --seed 4
 python -m benchmarks.measure_pipeline --cases clustered_rolling --workers 4
 ```
 
-Each row shows phase time and the verified reward and ceiling so far. **States** counts
-search nodes. **Exclusions** counts proven impossible groups passed to OR-Tools.
+Each row shows phase time, verified reward and the current ceiling. **Decision** explains
+the search method or fallback. **States** counts search nodes. **Exclusions** counts
+proven impossible groups passed to OR-Tools.
 Use `--output trace.jsonl` for machine-readable results.
 
 All phases share one deadline. Initial repair can use a quarter of the remaining time.
-Exact search reserves at most half the remaining time for OR-Tools, capped at 10 seconds
-by default. The reward benchmarks skip duration refinement.
+When the trip model fits, exact search reserves up to half the remaining time for
+OR-Tools, capped at 10 seconds by default. The reward benchmarks skip duration refinement.
 
 ## Compare revisions
 

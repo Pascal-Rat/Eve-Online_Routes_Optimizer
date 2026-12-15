@@ -130,7 +130,7 @@ def test_native_search_keeps_system_indices_beyond_the_memoization_key() -> None
         collateral_budget=1,
         rolling_collateral=False,
     )
-    (complete, reward, route, _), _ = problem.maximize_reward(-1, 1)
+    (complete, reward, route, _), _, _ = problem.maximize_reward(-1, 1)
     assert complete and reward == 100 and route == [1, -1]
 
 

@@ -255,3 +255,52 @@ def test_rolling_mode_treats_exact_expiry_as_too_late(
     )
     assert not problem.contracts
     assert dict(problem.scope.safe_reductions)["solo_lower_bound_misses_listing_expiry"] == 1
+
+
+def test_required_finish_is_checked_before_the_job_cap(
+    now: datetime, tiny_graph: UniverseGraph
+) -> None:
+    nearby = make_contract(now, 1, 101, 102, reward=100)
+    distant = make_contract(now, 2, 101, 103, reward=1000)
+    snapshot = make_snapshot(now, nearby, distant)
+    loop = constraints(now, horizon_seconds=30)
+    problem = RouteProblem.from_snapshot(snapshot, tiny_graph, loop, max_candidates=1)
+    assert [(s.contract.contract_id, s.solo_seconds, s.solo_jumps) for s in problem.scores] == [
+        (1, 22, 2)
+    ]
+    assert problem.scope.is_untruncated
+    assert dict(problem.scope.safe_reductions) == {"solo_lower_bound_exceeds_horizon": 1}
+
+    outbound = replace(loop, return_to_start=False)
+    open_trip = RouteProblem.from_snapshot(snapshot, tiny_graph, outbound)
+    assert open_trip.rank_contracts()[0].contract.contract_id == 2
+    assert open_trip.rank_contracts()[0].solo_seconds == 22
+    fixed = replace(outbound, finish_system_id=2, horizon_seconds=32)
+    assert (
+        RouteProblem.from_snapshot(snapshot, tiny_graph, fixed).rank_contracts()[0].solo_seconds
+        == 32
+    )
+
+
+def test_finish_distance_uses_incoming_gates(now: datetime, tiny_graph: UniverseGraph) -> None:
+    graph = UniverseGraph(
+        systems=tiny_graph.systems,
+        adjacency={1: (2, 3), 2: (3,), 3: ()},
+        station_systems=tiny_graph.station_systems,
+        regions=tiny_graph.regions,
+        metadata=tiny_graph.metadata,
+    )
+    snapshot = make_snapshot(now, make_contract(now, 1, 101, 102))
+    assert not RouteProblem.from_snapshot(snapshot, graph, constraints(now)).contracts
+    fixed = constraints(now, return_to_start=False, finish_system_id=3)
+    assert RouteProblem.from_snapshot(snapshot, graph, fixed).scores[0].solo_jumps == 2
+
+
+def test_return_travel_does_not_consume_delivery_window(
+    now: datetime, tiny_graph: UniverseGraph
+) -> None:
+    snapshot = make_snapshot(now, make_contract(now, 1, 101, 102, days=1))
+    settings = constraints(now, horizon_seconds=100002, travel=TravelTimeModel(50000, 1))
+    assert (
+        RouteProblem.from_snapshot(snapshot, tiny_graph, settings).scores[0].solo_seconds == 100002
+    )

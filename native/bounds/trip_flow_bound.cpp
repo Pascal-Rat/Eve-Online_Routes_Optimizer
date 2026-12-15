@@ -43,14 +43,8 @@ TripFlowBound computeTripFlowBound(const IndexedRouteProblem& problem,
     auto deadline = searchDeadline(seconds);
     TripFlowBound result;
     result.systems = int(problem.distance.size());
-    // CP-SAT reports bounds as doubles. Decline an optional relaxation when
-    // its objective cannot be represented exactly or the flow model is too large.
-    Amount total = 0;
-    for (auto& job : problem.tasks)
-        total += job.reward;
-    if (total >= (Amount{1} << 53) || result.systems > 256 || problem.tasks.size() > 1024 ||
-        Clock::now() >= deadline)
-        return result;
+    if (!problem.tripFlowSkipReason().empty() || Clock::now() >= deadline) return result;
+    const Amount total = problem.totalReward();
     TripFlowModel flow(problem, deadline, incumbent);
     // A verified failed selection remains impossible with any extra jobs.
     for (const auto& group : infeasibleSelections) {

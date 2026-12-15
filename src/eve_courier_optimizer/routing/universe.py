@@ -269,6 +269,14 @@ class UniverseGraph:
     ) -> dict[int, int]:
         return self._permitted_graph(policy).jump_distances(source, list(targets))
 
+    def distances_to(
+        self, destination: int, sources: Iterable[int], policy: SecurityPolicy
+    ) -> dict[int, int]:
+        """Reach one finish from every delivery with one BFS along incoming gates."""
+        return self._permitted_graph(policy).jump_distances(
+            destination, list(sources), reverse=True
+        )
+
     def reachable_system_ids(
         self,
         source: int,

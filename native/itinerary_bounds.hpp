@@ -7,8 +7,11 @@ namespace courier::itinerary {
 using Mask = std::uint64_t;
 constexpr int maxLegs = 31; // One bit per visit, including the starting system.
 constexpr int maxTasks = 64;
-constexpr int maxSystems = WeightedPartition::maxSystems;
-constexpr int maxCuts = maxSystems;
+// Every job can introduce two ports besides the depot. Only the optional
+// enumeration of graph partitions needs a small map.
+constexpr int maxSystems = 2 * maxTasks + 1;
+static_assert(maxSystems <= 256); // Half paths store system indices in one byte.
+constexpr int maxCuts = WeightedPartition::maxSystems;
 static_assert(2 * maxCuts <= maxLegs);
 constexpr Amount scale = 64; // Fractional cargo prices, with integer proof arithmetic.
 using Crossings = std::array<std::uint8_t, maxCuts>;

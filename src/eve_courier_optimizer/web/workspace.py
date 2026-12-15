@@ -65,8 +65,9 @@ def default_workspace_path() -> Path:
 @dataclass(frozen=True, slots=True)
 class _Proposal:
     id: str
-    revision: int
     plan: RoutePlan
+    snapshot: ContractSnapshot
+    payload: PlanPayload
 
 
 class PlanningWorkspace:
@@ -102,7 +103,7 @@ class PlanningWorkspace:
     @property
     def observation(self) -> ContractSnapshot | None:
         """Acquisition metadata remains available across an SDE upgrade for a safe refresh."""
-        return self._state.observation
+        return self._proposal.snapshot if self._proposal else self._state.observation
 
     @property
     def snapshot(self) -> ContractSnapshot | None:
@@ -129,6 +130,10 @@ class PlanningWorkspace:
     @property
     def plan_payload(self) -> PlanPayload | None:
         return deepcopy(self._plan_payload)
+
+    @property
+    def _displayed_plan(self) -> PlanPayload | None:
+        return self._proposal.payload if self._proposal else self._state.plan
 
     def _decorate(
         self,
@@ -160,9 +165,14 @@ class PlanningWorkspace:
     ) -> None:
         # Finish all fallible serialization/formatting before the single durable commit.
         display = self._decorate(raw_plan, observation, trip)
-        proposed = (
-            _Proposal(uuid4().hex, self.revision + 1, proposal) if proposal is not None else None
-        )
+        proposed = None
+        if proposal is not None:
+            assert observation is not None and raw_plan is not None
+            proposed = _Proposal(uuid4().hex, proposal, observation, raw_plan)
+            if trip is not None:
+                # A pending replan belongs to this server session. Advance the revision
+                # for other clients, but keep the applied route and its listings together.
+                observation, raw_plan = self._state.observation, self._state.plan
         state = self.store.commit(
             expected_revision=self.revision,
             observation=observation,
@@ -254,7 +264,7 @@ class PlanningWorkspace:
             "snapshot.json": snapshot_to_dict(self.observation)
             if self.observation is not None
             else None,
-            "plan.json": deepcopy(self._state.plan),
+            "plan.json": deepcopy(self._displayed_plan),
             "execution.json": trip_to_dict(self.trip) if self.trip is not None else None,
         }.get(filename)
 
@@ -285,7 +295,7 @@ class PlanningWorkspace:
             and self.plan.result.certificate.feasibility_verified,
             "artifacts": {
                 "snapshot": self.observation is not None,
-                "plan": self._state.plan is not None,
+                "plan": self._displayed_plan is not None,
                 "execution": self.trip is not None,
             },
         }
@@ -349,12 +359,26 @@ class PlanningWorkspace:
             at=max(self.clock(), constraints.snapshot_time),
             previous=self.trip,
         )
-        self._commit(observation=self.observation, trip=state, raw_plan=self._state.plan)
+        self._commit(observation=self.observation, trip=state, raw_plan=self._proposal.payload)
         return {
             "execution": responses.trip_response(self.trip, self.graph, self.clock()),
             "plan": self.plan_payload,
             **self._transition_identity(),
         }
+
+    def _require_applied_pickup(self, trip: CourierTrip, contract_id: int) -> None:
+        # Accepted obligations remain actionable even while reviewing another route.
+        if trip.collateral_mode is CollateralMode.LOCKED or any(
+            shipment.contract.contract_id == contract_id for shipment in trip.active_shipments
+        ):
+            return
+        applied = self._state.plan
+        if (
+            self._proposal is not None
+            or applied is None
+            or contract_id not in applied["summary"]["selected_contract_ids"]
+        ):
+            raise ValueError("apply a route containing this job before recording pickup")
 
     def record_action(self, body: dict[str, object]) -> ExecutionResponse:
         self.require_revision(body)
@@ -375,12 +399,13 @@ class PlanningWorkspace:
             except ValueError as error:
                 raise ValueError("contract_id must be an integer") from error
             if action == "pickup":
+                self._require_applied_pickup(self.trip, contract_id)
                 state = self.trip.pick_up(self.snapshot, self.graph, contract_id, at)
             else:
                 state = self.trip.deliver(contract_id, at)
         else:
             raise ValueError("action must be 'pickup', 'delivery', or 'route_system'")
-        self._commit(observation=self.observation, trip=state, raw_plan=self._state.plan)
+        self._commit(observation=self._state.observation, trip=state, raw_plan=self._state.plan)
         return {
             "execution": responses.trip_response(self.trip, self.graph, self.clock()),
             "plan": self.plan_payload,

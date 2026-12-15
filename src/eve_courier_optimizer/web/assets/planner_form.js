@@ -45,6 +45,28 @@ function selectionChip(item, onRemove) {
   return chip;
 }
 
+/** Keep decimal commas and grouped thousands consistent with parse_human_isk.
+ * @param {string} text @param {string} unit */
+export function collateralPreview(text, unit) {
+  const hint = "Use a number such as 750M, 1.5B or 1,5B.";
+  const match = text.trim().match(/^\+?([0-9.,_]+)\s*([kmb]?)\s*(?:isk)?$/i);
+  if (!match) return hint;
+  let digits = match[1];
+  if (/^[0-9]*,[0-9]{1,2}$/.test(digits)) {
+    digits = digits.replace(",", ".");
+  } else if (/^[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?$/.test(digits)) {
+    digits = digits.replaceAll(",", "");
+  } else if (/^(?:[0-9]+(?:_[0-9]+)*(?:\.[0-9]*)?|\.[0-9]+)$/.test(digits)) {
+    digits = digits.replaceAll("_", "");
+  } else {
+    return hint;
+  }
+  /** @type {Record<string, number>} */
+  const multipliers = { isk: 1, k: 1e3, m: 1e6, b: 1e9 };
+  const amount = Number(digits) * multipliers[match[2].toLowerCase() || unit];
+  return Number.isFinite(amount) ? "Using " + fmtISK(amount, false) : "Collateral is too large to preview.";
+}
+
 export class PlanningForm {
   constructor() {
     /** @type {RegionScope} */
@@ -242,21 +264,9 @@ export class PlanningForm {
   }
 
   updateCollateralPreview() {
-    const raw = $("#collateral-isk").value.replaceAll(",", "").replaceAll("_", "").trim();
-    const match = raw.match(/^([+]?(?:\d+(?:\.\d*)?|\.\d+))\s*([kmb]?)\s*(?:isk)?$/i);
-    $("#collateral-preview").classList.toggle("hidden", Boolean(match && !match[2]));
-    if (!match) {
-      $("#collateral-preview").textContent = "Use a number or shorthand such as 750M or 1.5B.";
-      return;
-    }
-    const suffix = match[2].toLowerCase();
-    const unit = suffix || $("#collateral-unit").value;
-    /** @type {Record<string, number>} */
-    const multipliers = { isk: 1, k: 1e3, m: 1e6, b: 1e9 };
-    const amount = Number(match[1]) * multipliers[unit];
-    $("#collateral-preview").textContent = Number.isFinite(amount)
-      ? `Using ${fmtISK(amount)} from your entry`
-      : "Collateral is too large to preview.";
+    $("#collateral-preview").textContent = collateralPreview(
+      $("#collateral-isk").value, $("#collateral-unit").value,
+    );
   }
 
   updateRiskStatus() {

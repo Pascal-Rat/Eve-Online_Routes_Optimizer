@@ -226,7 +226,7 @@ async function startExecution() {
     () => mutate("/api/execution/start", { proposal_id: state.proposalId, confirm_locked_acceptance: locked && selected > 0 && $("#locked-confirm").checked }),
   );
   if (!result) return;
-  setTrip(state.plan, result.execution);
+  setTrip(result.plan ?? null, result.execution);
   $("#workspace").scrollIntoView({ block: "start" });
 }
 
@@ -234,14 +234,17 @@ async function startExecution() {
 async function recordStop(button) {
   const { action, contractId, systemId } = button.dataset;
   const progress = contractId ? { action, contract_id: contractId } : { action: "route_system", system_id: systemId };
-  const reviewing = state.pendingArm;
+  const reviewing = Boolean(state.proposalId);
   const result = await withBusy(
     "Saving progress…", button.textContent || "",
     () => mutate("/api/action", { ...progress, at: "now" }),
   );
   if (!result) return;
-  setTrip(state.plan, result.execution);
-  if (reviewing) showNotice("warning", "Trip updated.", "Replan again before applying a new route.");
+  setTrip(result.plan ?? null, result.execution);
+  if (reviewing) {
+    await loadStatus();
+    showNotice("warning", "Trip updated.", "Replan again before applying a new route.");
+  }
 }
 
 async function replan() {

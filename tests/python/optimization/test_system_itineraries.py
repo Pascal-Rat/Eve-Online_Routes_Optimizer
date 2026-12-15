@@ -92,10 +92,10 @@ def test_odd_closed_trip_releases_resources_before_loading(workers: int) -> None
         collateral_budget=16,
         rolling_collateral=True,
     )
-    (complete, reward, route, _), _ = problem.maximize_reward(28, 1, workers)
+    (complete, reward, route, _), _, _ = problem.maximize_reward(28, 1, workers)
     assert complete and reward == 42
     assert route == [1, 2, -1, -2, 3, 4, -3, -4, 5, 6, -5, -6]
-    (done, floor, witness, _), _ = problem.maximize_reward(28, 0, workers)
+    (done, floor, witness, _), _, _ = problem.maximize_reward(28, 0, workers)
     assert not done and floor == 28 and witness is None
 
 
@@ -113,6 +113,28 @@ def test_task_mask_never_truncates_a_manifest(size: int) -> None:
         collateral_budget=0,
         rolling_collateral=True,
     )
-    (complete, reward, route, _), _ = problem.maximize_reward(size - 1, 2)
+    (complete, reward, route, _), _, _ = problem.maximize_reward(size - 1, 2)
     assert complete and reward == size and route
     assert sorted(code for code in route if code > 0) == list(range(1, size + 1))
+
+
+@pytest.mark.parametrize("ports", [10, 11, 16, 22])
+def test_trip_search_is_independent_of_the_partition_limit(ports: int) -> None:
+    # Each delivery costs one jump, plus the final return. At most three
+    # destinations (three jobs each) can be served in four jumps.
+    problem = IndexedRouteProblem(
+        jump_distances=[[int(i != j) for j in range(ports)] for i in range(ports)],
+        tasks=[(0, j, 1, 1, 1, 4, 4, 0) for j in range(1, ports)] * 3,
+        finish_system=0,
+        horizon_seconds=4,
+        seconds_per_jump=1,
+        service_seconds=0,
+        parcel_limit=9,
+        cargo_capacity=9,
+        collateral_budget=9,
+        rolling_collateral=True,
+    )
+    (complete, reward, route, _), _, strategy = problem.maximize_reward(5, 2)
+    assert strategy == "system visits"
+    assert complete and reward == 9 and route is not None
+    assert len({(abs(code) - 1) % (ports - 1) for code in route}) == 3

@@ -32,6 +32,7 @@ class PhaseMeasurement:
     ceiling: int | None
     states: int = 0
     exclusions: int = 0
+    detail: str = ""
 
 
 class RouteOptimizer:
@@ -51,13 +52,24 @@ class RouteOptimizer:
         self._phase_start = 0.0
 
     def _record_phase(
-        self, phase: str, search: RewardSearchState, states: int = 0, exclusions: int = 0
+        self,
+        phase: str,
+        search: RewardSearchState,
+        states: int = 0,
+        exclusions: int = 0,
+        detail: str = "",
     ) -> None:
         now = time.perf_counter()
         reward = search.incumbent.quality[0] if search.incumbent else None
         self.steps.append(
             PhaseMeasurement(
-                phase, now - self._phase_start, reward, search.upper_bound_units, states, exclusions
+                phase,
+                now - self._phase_start,
+                reward,
+                search.upper_bound_units,
+                states,
+                exclusions,
+                detail,
             )
         )
         self._phase_start = now
@@ -79,14 +91,18 @@ class RouteOptimizer:
             j.reward_units for j in problem.contracts
         )
         search = RewardSearchState(initial_route, total_reward, "TIME_LIMIT")
-        self._record_phase("construct", search)
+        skip = solver.trip_flow_skip_reason
+        relaxation_limit = 0.0 if skip else self.config.relaxation_time_seconds
+        self._record_phase(
+            "construct", search, detail=f"trip flow skipped ({skip})" if skip else ""
+        )
         if search.reward_proven:
             search.solver_status = "TRIVIAL_BOUND_MATCHED"
         elif not budget.expired():
             native_start = time.perf_counter()
-            self._run_reward_search(search, budget, solver)
+            self._run_reward_search(search, budget, solver, relaxation_limit)
             search.native_search_seconds = time.perf_counter() - native_start
-            if not search.finished and not budget.expired() and self.config.relaxation_time_seconds:
+            if relaxation_limit and not search.finished and not budget.expired():
                 self._apply_trip_flow_bound(search, budget, solver)
 
         if search.reward_proven and not budget.expired():
@@ -104,7 +120,11 @@ class RouteOptimizer:
         return build_solve_result(problem, search)
 
     def _run_reward_search(
-        self, search: RewardSearchState, budget: SolveBudget, solver: NativeRouteSolver
+        self,
+        search: RewardSearchState,
+        budget: SolveBudget,
+        solver: NativeRouteSolver,
+        relaxation_limit: float,
     ) -> None:
         # A single lane is a packing problem. Otherwise use the wallet ceiling
         # and a verified starting route to prune the general exact search.
@@ -131,11 +151,15 @@ class RouteOptimizer:
             )
             return
         if not budget.expired():
-            seconds = budget.exact_search_seconds(self.config.relaxation_time_seconds)
+            seconds = budget.exact_search_seconds(relaxation_limit)
             result = solver.maximize_reward(search.incumbent, seconds, self.config.num_workers)
             self._apply_verified_result(search, result)
             self._record_phase(
-                "exact", search, result.explored_states, solver.infeasible_selection_count
+                "exact",
+                search,
+                result.explored_states,
+                solver.infeasible_selection_count,
+                result.strategy,
             )
 
     def _improve_route(
@@ -198,7 +222,7 @@ class RouteOptimizer:
             search.solver_status = "MASTER_INFEASIBLE"
         else:
             search.tighten_reward_bound(result.upper_bound_units)
-        self._record_phase("system_bound", search)
+        self._record_phase("system_bound", search, detail=result.status_name)
         if search.proven_infeasible:
             return
         if (
@@ -209,7 +233,10 @@ class RouteOptimizer:
         ):
             proposal = solver.contract_ids_for_tasks(result.proposed_task_indices)
             self._improve_route(search, solver, proposal, budget.deadline)
-        search.solver_status = "MASTER_BOUND_MATCHED" if search.reward_proven else "MASTER_BOUND"
+        if result.upper_bound_units is not None:
+            search.solver_status = (
+                "MASTER_BOUND_MATCHED" if search.reward_proven else "MASTER_BOUND"
+            )
 
     def _verify_with_exhaustive_search(
         self, search: RewardSearchState, budget: SolveBudget

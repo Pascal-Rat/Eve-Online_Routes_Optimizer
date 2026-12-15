@@ -278,24 +278,32 @@ def _score_feasible_contracts(
         for origin, targets in destinations.items()
         if origin in approach
     }
+    terminal = constraints.terminal_system_id
+    finish_legs = (
+        graph.distances_to(terminal, {job.destination_system_id for job in jobs}, policy)
+        if terminal is not None
+        else None
+    )
     travel = constraints.travel
     scores: list[SingleContractScore] = []
     for job in jobs:
         pickup_jumps = approach.get(job.origin_system_id)
         haul_jumps = hauls.get(job.origin_system_id, {}).get(job.destination_system_id)
-        if pickup_jumps is None or haul_jumps is None:
+        finish_jumps = finish_legs.get(job.destination_system_id) if finish_legs is not None else 0
+        if pickup_jumps is None or haul_jumps is None or finish_jumps is None:
             safe_reductions["unreachable"] += 1
             continue
 
         pickup_at = pickup_jumps * travel.seconds_per_jump
         # The delivery clock includes service at both stations.
         transit = haul_jumps * travel.seconds_per_jump + 2 * travel.service_seconds
-        finish_at = pickup_at + transit
+        delivered_at = pickup_at + transit
+        finish_at = delivered_at + finish_jumps * travel.seconds_per_jump
         if finish_at > constraints.horizon_seconds:
             safe_reductions["solo_lower_bound_exceeds_horizon"] += 1
             continue
         if constraints.collateral_mode is CollateralMode.LOCKED:
-            if finish_at > job.delivery_window_seconds:
+            if delivered_at > job.delivery_window_seconds:
                 safe_reductions["solo_lower_bound_misses_delivery_deadline"] += 1
                 continue
         else:
@@ -306,7 +314,7 @@ def _score_feasible_contracts(
                 safe_reductions["minimum_delivery_time_misses_deadline"] += 1
                 continue
 
-        scores.append(_score(job, pickup_jumps + haul_jumps, finish_at))
+        scores.append(_score(job, pickup_jumps + haul_jumps + finish_jumps, finish_at))
     return scores
 
 

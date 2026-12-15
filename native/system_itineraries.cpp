@@ -165,7 +165,8 @@ void searchMatchingHalves(const Join& join, const IndexedRouteProblem& problem,
                 prefix.visit(jobs.pickup[v], jobs.delivery[v]);
             }
             if (!fits) continue;
-            unsigned visits[maxSystems] = {};
+            unsigned visits[maxSystems];
+            std::fill_n(visits, problem.distance.size(), 0u);
             for (int i = 0; i <= left; ++i)
                 visits[a.system[i]] |= 1u << i;
             for (int i = 0; i < right; ++i)
@@ -217,45 +218,49 @@ RewardSearchResult searchJoins(const IndexedRouteProblem& problem, const Endpoin
 } // namespace
 } // namespace itinerary
 
-std::optional<RewardSearchResult> searchSystemItineraries(const IndexedRouteProblem& problem,
-                                                          Amount rewardFloor,
-                                                          Clock::time_point deadline, int workers) {
+ItineraryAttempt searchSystemItineraries(const IndexedRouteProblem& problem, Amount rewardFloor,
+                                         Clock::time_point deadline, int workers) {
     using namespace itinerary;
-    if (rewardFloor < 0 || problem.finishSystem != 0 || !problem.symmetric ||
-        problem.mandatoryCount || !problem.rollingCollateral || problem.tasks.size() > maxTasks ||
-        problem.distance.size() > maxSystems)
-        return std::nullopt;
+    if (rewardFloor < 0) return "no incumbent";
+    if (!problem.rollingCollateral) return "locked collateral";
+    if (problem.finishSystem != 0) return "not a round trip";
+    if (!problem.symmetric) return "asymmetric distances";
+    if (problem.mandatoryCount) return "mandatory stops";
+    if (problem.tasks.size() > maxTasks) return "task mask";
+    if (problem.distance.size() > maxSystems) return "system index";
     // Jobs are sorted by reward. Even taking the most lucrative first,
     // a winning route needs this much service time before it can travel.
     int minimumJobs = 0;
     Amount total = 0;
     for (const auto& job : problem.tasks) {
-        if (job.pickup == job.delivery || job.latestPickup < problem.horizonSeconds ||
-            job.deliveryLimit < problem.horizonSeconds || job.volume > problem.cargoCapacity)
-            return std::nullopt;
+        if (job.pickup == job.delivery) return "local delivery";
+        if (job.latestPickup < problem.horizonSeconds || job.deliveryLimit < problem.horizonSeconds)
+            return "time windows";
+        if (job.volume > problem.cargoCapacity) return "oversize cargo";
         if (total <= rewardFloor) ++minimumJobs;
         total += job.reward;
     }
     // Leave headroom for fixed-point prices and the sum of all load gradients.
-    if (total <= rewardFloor || total > (Amount{1} << 54) / scale ||
-        problem.cargoCapacity > (Amount{1} << 48))
-        return std::nullopt;
+    if (total <= rewardFloor) return "total reward reached";
+    if (total > (Amount{1} << 54) / scale || problem.cargoCapacity > (Amount{1} << 48))
+        return "price precision";
     int shortest = std::numeric_limits<int>::max();
     for (int i = 0; i < int(problem.distance.size()); ++i)
         for (int j = 0; j < i; ++j)
             shortest = std::min(shortest, problem.distance[i][j]);
-    if (!shortest) return std::nullopt;
+    if (!shortest) return "zero distance";
     int jumps = problem.jumpBudget(minimumJobs);
     int legs = jumps / shortest;
     // Use visits when any improvement needs more contracts than travel legs.
-    if (legs >= minimumJobs || legs > maxLegs || legs < 2) return std::nullopt;
+    if (legs < 2 || legs > maxLegs) return "leg count";
+    if (legs >= minimumJobs) return "sparse trip";
     try {
         Endpoints jobs(problem);
         auto cuts = partitionJumpDistances(problem);
         if (cuts.size() > maxCuts) cuts.resize(maxCuts);
         Groups groups;
         if (!enumerateHalves(groups, problem, jobs, cuts, legs, jumps, deadline))
-            return std::nullopt;
+            return "path index budget";
         std::map<TripProfile, std::unique_ptr<TripBound>> bounds;
         std::vector<Join> joins;
         std::size_t tableBytes = 0;
@@ -275,7 +280,8 @@ std::optional<RewardSearchResult> searchSystemItineraries(const IndexedRouteProb
                     it->second = boundTrips(problem, cuts, key, rewardFloor);
                     tableBytes += sizeof(TripProfile) + (it->second ? sizeof(TripBound) : 0);
                 }
-                if (tableBytes + joins.size() * sizeof(Join) > indexBudget) return std::nullopt;
+                if (tableBytes + joins.size() * sizeof(Join) > indexBudget)
+                    return "join index budget";
                 if (it->second) joins.push_back({*it->second, outward, returning, a.legs, b.legs});
             }
         }

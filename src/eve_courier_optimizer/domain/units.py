@@ -15,10 +15,18 @@ _ISK_SUFFIXES: Final[dict[str, Decimal]] = {
     "m": Decimal(1_000_000),
     "b": Decimal(1_000_000_000),
 }
-_ISK_PATTERN: Final = re.compile(
-    r"^\s*([+]?(?:\d+(?:\.\d*)?|\.\d+))\s*([kKmMbB]?)\s*(?:ISK)?\s*$",
-    re.IGNORECASE,
-)
+_ISK_PATTERN: Final = re.compile(r"\s*\+?([0-9.,_]+)\s*([kmb]?)\s*(?:isk)?\s*", re.IGNORECASE)
+
+
+def _isk_number(digits: str) -> Decimal:
+    """A single comma with one or two trailing digits is a decimal separator."""
+    if re.fullmatch(r"[0-9]*,[0-9]{1,2}", digits):
+        return Decimal(digits.replace(",", "."))
+    if re.fullmatch(r"[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?", digits):
+        return Decimal(digits.replace(",", ""))
+    if re.fullmatch(r"[0-9]+(?:_[0-9]+)*(?:\.[0-9]*)?|\.[0-9]+", digits):
+        return Decimal(digits)
+    raise ValueError("use a collateral amount such as 750M, 1.5B or 1,5B")
 
 
 def _decimal(value: Decimal | int | float | str) -> Decimal:
@@ -61,8 +69,8 @@ def parse_human_isk(value: object, *, unit: str = "auto") -> Decimal:
     """Parse a human collateral amount such as ``750M`` or ``4B`` exactly.
 
     When the text contains a K/M/B suffix it is authoritative. Otherwise ``unit`` may be
-    ``auto``/``isk`` or one of those suffixes. Commas and underscores are accepted as visual
-    separators, so ``1,250M`` is valid without introducing binary floating-point arithmetic.
+    ``auto``/``isk`` or one of those suffixes. A decimal comma is valid in 1,5B. Groups of
+    three remain thousands separators, as in ``1,250M``.
     """
 
     normalized_unit = unit.strip().casefold()
@@ -70,11 +78,10 @@ def parse_human_isk(value: object, *, unit: str = "auto") -> Decimal:
         normalized_unit = ""
     if normalized_unit not in _ISK_SUFFIXES:
         raise ValueError("collateral unit must be auto, ISK, K, M, or B")
-    text = str(value).replace(",", "").replace("_", "")
-    match = _ISK_PATTERN.fullmatch(text)
+    match = _ISK_PATTERN.fullmatch(str(value))
     if match is None:
         raise ValueError("collateral must be a number, optionally followed by K, M, or B")
-    number = Decimal(match.group(1))
+    number = _isk_number(match.group(1))
     suffix = match.group(2).casefold()
     multiplier = _ISK_SUFFIXES[suffix or normalized_unit]
     amount = number * multiplier

@@ -57,11 +57,14 @@ def main() -> None:
                 )
                 continue
             print(f"\n{label}  {result.certificate.status.value}")
-            print("phase               ms       reward      ceiling       states   exclusions")
+            print(
+                "phase               ms       reward      ceiling       states   exclusions  "
+                "decision"
+            )
             for step in optimizer.steps:
                 print(
                     f"{step.phase:<13} {step.seconds * 1000:8.2f} {step.reward!s:>12}"
-                    f" {step.ceiling!s:>12} {step.states:12} {step.exclusions:12}"
+                    f" {step.ceiling!s:>12} {step.states:12} {step.exclusions:12}  {step.detail}"
                 )
 
 

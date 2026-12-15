@@ -43,8 +43,8 @@ Next time, run just the last command. [Build from source](docs/BENCHMARKS.md) fo
 5. **Start trip** and record each pickup and delivery after doing it in EVE.
    **Refresh & replan** keeps accepted jobs. Review new work before choosing **Apply new route**.
 
-The tracker cannot accept or cancel contracts in EVE. After restarting the server, solve or
-replan again to start a saved preview. Accepted jobs stay on file.
+The tracker cannot accept or cancel contracts in EVE. Restarting restores the applied route
+and accepted jobs. Run **Find route** or **Refresh & replan** again for an unapplied preview.
 
 [How the solver works](docs/HOW_THE_SOLVER_WORKS.md) · [CLI and benchmarks](docs/BENCHMARKS.md) ·
 [Storage and security](SECURITY.md)

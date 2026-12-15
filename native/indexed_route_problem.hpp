@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -18,6 +19,7 @@ using JumpMatrix = std::vector<std::vector<int>>;
 using VisitSequence = std::vector<int>;
 using RewardSearchResult = std::tuple<bool, Amount, std::optional<VisitSequence>, std::uint64_t>;
 using InfeasibleSelections = std::vector<std::vector<int>>;
+using ExactSearchResult = std::tuple<RewardSearchResult, InfeasibleSelections, std::string>;
 using CollateralBound = std::pair<Amount, std::vector<int>>;
 using RouteRefinement = std::pair<bool, std::optional<VisitSequence>>;
 using TaskRow = std::array<Amount, 8>;
@@ -66,8 +68,21 @@ struct IndexedRouteProblem {
 
     std::optional<RewardSearchResult> solveSingleLane(Amount rewardFloor, double seconds) const;
     std::optional<CollateralBound> computeCollateralBound(double seconds) const;
-    std::pair<RewardSearchResult, InfeasibleSelections>
-    maximizeReward(Amount rewardFloor, double seconds, int workers = 1) const;
+    // CP-SAT reports objectives as doubles. Both the scheduler and the
+    // optional module use this check before reserving time or building a model.
+    std::string tripFlowSkipReason() const {
+        if (distance.size() > 256) return "system limit";
+        if (tasks.size() > 1024) return "task limit";
+        if (totalReward() >= (Amount{1} << 53)) return "objective precision";
+        return {};
+    }
+    Amount totalReward() const {
+        Amount total = 0;
+        for (const auto& job : tasks)
+            total += job.reward;
+        return total;
+    }
+    ExactSearchResult maximizeReward(Amount rewardFloor, double seconds, int workers = 1) const;
     RouteRefinement minimizeManifestJumps(const std::vector<int>& selected, int jumps,
                                           double seconds) const;
     std::optional<VisitSequence> buildInitialRoute(const std::vector<int>& ranked,

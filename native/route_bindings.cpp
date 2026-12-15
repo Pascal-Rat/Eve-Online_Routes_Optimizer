@@ -13,7 +13,8 @@ PYBIND11_MODULE(_native, module) {
     py::class_<StargateGraph>(module, "StargateGraph")
         .def(py::init<const std::unordered_map<std::int64_t, std::vector<std::int64_t>>&>(),
              Release())
-        .def("jump_distances", &StargateGraph::jumpDistances, Release())
+        .def("jump_distances", &StargateGraph::jumpDistances, py::arg("source"), py::arg("targets"),
+             py::arg("reverse") = false, Release())
         .def("shortest_path", &StargateGraph::shortestPath, Release())
         .def("reachable_systems", &StargateGraph::reachableSystems, Release());
     py::class_<IndexedRouteProblem>(module, "IndexedRouteProblem")
@@ -23,6 +24,7 @@ PYBIND11_MODULE(_native, module) {
              py::arg("horizon_seconds"), py::arg("seconds_per_jump"), py::arg("service_seconds"),
              py::arg("parcel_limit"), py::arg("cargo_capacity"), py::arg("collateral_budget"),
              py::arg("rolling_collateral"), Release())
+        .def_property_readonly("trip_flow_skip_reason", &IndexedRouteProblem::tripFlowSkipReason)
         .def("solve_single_lane", &IndexedRouteProblem::solveSingleLane, Release())
         .def("compute_collateral_bound", &IndexedRouteProblem::computeCollateralBound, Release())
         .def("maximize_reward", &IndexedRouteProblem::maximizeReward, py::arg("reward_floor"),

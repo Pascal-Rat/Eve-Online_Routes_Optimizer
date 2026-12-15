@@ -82,3 +82,37 @@ def test_new_solve_requires_its_own_locked_acceptance(page: Page, web_session: W
     page.locator("#start-execution").click()
     expect(page.locator("#notice")).to_contain_text("Acceptance confirmation required")
     assert app.trip is None
+
+
+def test_recording_a_delivery_clears_unapproved_pickups(
+    page: Page, web_session: WebSession
+) -> None:
+    from eve_courier_optimizer.web.operations import ProposedPlan
+    from tests.support.web import proposal_input
+
+    app, now = web_session.app, web_session.clock.value
+    seed_snapshot(app, make_snapshot(now, make_contract(now, 1, 101, 102)))
+    app.solve({**planning_payload(), "collateral_mode": "rolling"})
+    app.start_execution(proposal_input(app))
+    app.record_action({"action": "pickup", "contract_id": 1})
+    assert app.trip is not None
+    latest = make_snapshot(now, make_contract(now, 2, 102, 103))
+    plan = app.planner.replan(latest, app.trip, at=now)
+    app.publish(ProposedPlan(latest, plan), expected_revision=app.revision)
+    page.goto(web_session.url)
+    new_pickup = page.get_by_role("button", name="Record pickup #2", exact=True)
+    expect(new_pickup).to_be_disabled()
+    page.get_by_role("button", name="Record delivery #1", exact=True).click()
+    expect(page.locator("#exec-active")).to_have_text("0")
+    expect(new_pickup).to_have_count(0)
+    page.reload()
+    expect(page.locator("#replan-button")).to_be_enabled()
+    expect(new_pickup).to_have_count(0)
+
+
+def test_decimal_comma_preview_uses_the_selected_unit(page: Page, web_session: WebSession) -> None:
+    page.goto(web_session.url)
+    page.locator("#collateral-unit").select_option("b")
+    page.locator("#collateral-isk").fill("1,5")
+    expect(page.locator("#collateral-preview")).to_be_visible()
+    expect(page.locator("#collateral-preview")).to_have_text("Using 1,500,000,000 ISK")

@@ -141,13 +141,17 @@ class ContractSelectionSearch {
 };
 } // namespace
 
-std::pair<RewardSearchResult, InfeasibleSelections>
-IndexedRouteProblem::maximizeReward(Amount rewardFloor, double seconds, int workers) const {
+ExactSearchResult IndexedRouteProblem::maximizeReward(Amount rewardFloor, double seconds,
+                                                      int workers) const {
     if (rewardFloor < -1 || rewardFloor > (Amount{1} << 62))
         throw std::invalid_argument("invalid reward floor");
     auto deadline = searchDeadline(seconds);
-    if (auto result = searchSystemItineraries(*this, rewardFloor, deadline, workers))
-        return {std::move(*result), InfeasibleSelections{}};
-    return ContractSelectionSearch(*this, rewardFloor, deadline).maximizeReward();
+    auto attempt = searchSystemItineraries(*this, rewardFloor, deadline, workers);
+    if (auto* result = std::get_if<RewardSearchResult>(&attempt))
+        return {std::move(*result), InfeasibleSelections{}, "system visits"};
+    auto [result, exclusions] =
+        ContractSelectionSearch(*this, rewardFloor, deadline).maximizeReward();
+    return {std::move(result), std::move(exclusions),
+            "contract selection (" + std::get<std::string>(attempt) + ")"};
 }
 } // namespace courier

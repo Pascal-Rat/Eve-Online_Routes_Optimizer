@@ -35,6 +35,7 @@ class RewardSearchResult:
     complete: bool
     explored_states: int
     wall_time_seconds: float
+    strategy: str = ""
 
 
 class CollateralBound(NamedTuple):
@@ -85,6 +86,7 @@ class NativeRouteSolver:
         self.problem = problem
         self.graph = graph
         self.indexed_problem = indexed_problem
+        self.trip_flow_skip_reason = indexed_problem.trip_flow_skip_reason
         self._infeasible_selections: list[list[int]] = []
         self.visit_by_code = visit_by_code
         self.code_by_visit = {visit: code for code, visit in visit_by_code.items()}
@@ -267,13 +269,16 @@ class NativeRouteSolver:
         self, incumbent: VerifiedRoute | None, seconds: float, workers: int = 1
     ) -> RewardSearchResult:
         start = time.perf_counter()
-        result, self._infeasible_selections = self.indexed_problem.maximize_reward(
+        result, self._infeasible_selections, strategy = self.indexed_problem.maximize_reward(
             self._reward_floor(incumbent), min(MAX_SEARCH_SECONDS, seconds), workers
         )
-        return self._decode_search_result(start, result)
+        return self._decode_search_result(start, result, strategy)
 
     def _decode_search_result(
-        self, start: float, result: tuple[bool, int, list[int] | None, int]
+        self,
+        start: float,
+        result: tuple[bool, int, list[int] | None, int],
+        strategy: str = "single lane",
     ) -> RewardSearchResult:
         complete, reward, route, states = result
         visits, ids = self._decode_route(route) if route is not None else ((), ())
@@ -285,6 +290,7 @@ class NativeRouteSolver:
             complete,
             states,
             time.perf_counter() - start,
+            strategy,
         )
 
     def minimize_manifest_jumps(

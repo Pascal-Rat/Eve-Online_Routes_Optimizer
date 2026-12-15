@@ -1,4 +1,4 @@
-"""Atomically persist the snapshot, disposable proposal, and authoritative execution together."""
+"""Persist the applied route with its snapshot and trip, or a preflight preview before departure."""
 
 from __future__ import annotations
 
@@ -29,9 +29,14 @@ class StoredWorkspace:
     warnings: tuple[str, ...] = ()
 
 
-def _display_plan(value: object) -> tuple[PlanPayload | None, tuple[str, ...]]:
+def _display_plan(
+    value: object, *, ambiguous: bool = False
+) -> tuple[PlanPayload | None, tuple[str, ...]]:
     if value is None:
         return None, ()
+    if ambiguous:
+        # Legacy workspaces did not distinguish an applied route from an unreviewed replan.
+        return None, ("Trip preserved. Replan to confirm the route saved by an older version.",)
     try:
         return validate_saved_plan(value), ()
     except ValueError:
@@ -65,14 +70,15 @@ class WorkspaceStore:
                     raw = json.loads(plan_path.read_text(encoding="utf-8"))
                 except (ValueError, UnicodeError):
                     raw = "invalid plan JSON"
-                plan, warnings = _display_plan(raw)
+                plan, warnings = _display_plan(raw, ambiguous=trip is not None)
             state = StoredWorkspace(0, observation, trip, plan, warnings)
             self._write(state)
             return state
 
     def _read(self) -> StoredWorkspace:
         payload = read_json_object(self.path)
-        if json_int(payload.get("schema_version"), "workspace schema") != 1:
+        version = json_int(payload.get("schema_version"), "workspace schema")
+        if version not in (1, 2):
             raise ValueError("unsupported workspace schema")
         revision = json_int(payload.get("revision"), "workspace revision")
         if revision < 0:
@@ -87,14 +93,14 @@ class WorkspaceStore:
         trip = (
             trip_from_dict(json_object(execution, "execution")) if execution is not None else None
         )
-        plan, warnings = _display_plan(payload.get("plan"))
+        plan, warnings = _display_plan(payload["plan"], ambiguous=version == 1 and trip is not None)
         return StoredWorkspace(revision, observation, trip, plan, warnings)
 
     def _write(self, state: StoredWorkspace) -> None:
         write_json(
             self.path,
             {
-                "schema_version": 1,
+                "schema_version": 2,
                 "revision": state.revision,
                 "snapshot": snapshot_to_dict(state.observation)
                 if state.observation is not None

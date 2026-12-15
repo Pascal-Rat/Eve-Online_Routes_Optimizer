@@ -100,6 +100,8 @@ def test_interrupted_tour_keeps_only_explicit_bounds(
     assert plan.certificate.feasibility_verified
     assert plan.total_reward_units == 100 and plan.certificate.best_bound_units == expected
     assert plan.certificate.system_relaxation_status == "UNKNOWN"
+    if ceiling is None:
+        assert plan.certificate.solver_name == "Native courier search"
     assert plan.certificate.status is (
         ProofStatus.PROVEN_OPTIMAL if expected == 100 else ProofStatus.FEASIBLE_NOT_PROVEN
     )

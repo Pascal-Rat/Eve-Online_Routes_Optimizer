@@ -47,6 +47,10 @@ def test_isk_uses_centi_isk_integer_units() -> None:
         ("4b", "auto", Decimal("4000000000")),
         ("3k ISK", "auto", Decimal("3000")),
         ("1,250M", "auto", Decimal("1250000000")),
+        ("1,5", "b", Decimal("1500000000")),
+        (",75B", "auto", Decimal("750000000")),
+        ("1_000.5K", "b", Decimal("1000500")),
+        ("1,000,000.50", "isk", Decimal("1000000.50")),
         ("1.5", "b", Decimal("1500000000.0")),
         ("2M", "b", Decimal("2000000")),
         ("0", "isk", Decimal("0")),
@@ -62,7 +66,15 @@ def test_human_isk_parser_supports_suffixes_and_unit_selector(
 
 @pytest.mark.parametrize(
     ("value", "unit"),
-    [("nope", "auto"), ("-1", "auto"), ("10T", "auto"), ("1", "quadrillion")],
+    [
+        ("1,,0", "b"),
+        ("1,5.1", "m"),
+        ("1,23,456", "isk"),
+        ("nope", "auto"),
+        ("-1", "auto"),
+        ("10T", "auto"),
+        ("1", "quadrillion"),
+    ],
 )
 def test_human_isk_parser_rejects_ambiguous_values(value: str, unit: str) -> None:
     with pytest.raises(ValueError):

@@ -149,7 +149,7 @@ def test_stop_order_grows_past_cache_key_and_word_boundaries(count: int) -> None
         collateral_budget=count,
         rolling_collateral=True,
     )
-    (complete, reward, route, _), _ = problem.maximize_reward(-1, 2)
+    (complete, reward, route, _), _, _ = problem.maximize_reward(-1, 2)
     assert complete and reward == count and route is not None
     assert route == [code for i in range(1, count + 1) for code in (i, -i)]
     assert problem.minimize_manifest_jumps([], 2 * count, 1) == (True, None)
