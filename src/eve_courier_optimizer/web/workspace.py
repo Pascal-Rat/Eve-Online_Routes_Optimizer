@@ -19,6 +19,7 @@ from eve_courier_optimizer.application.planner import CourierPlanner, RoutePlan
 from eve_courier_optimizer.domain import (
     CollateralMode,
     ContractSnapshot,
+    SolveResult,
     parse_esi_datetime,
 )
 from eve_courier_optimizer.eve.esi import EsiClient, utc_now
@@ -114,6 +115,10 @@ class PlanningWorkspace:
         return self._proposal.plan if self._proposal is not None else None
 
     @property
+    def previous_result(self) -> SolveResult | None:
+        return self._proposal.plan.result if self._proposal else None
+
+    @property
     def proposal_id(self) -> str | None:
         return self._proposal.id if self._proposal is not None else None
 
@@ -201,6 +206,7 @@ class PlanningWorkspace:
             observation=self.observation,
             trip=self.trip,
             at=self.clock(),
+            previous=self.previous_result,
         )
         return self.publish(result, expected_revision=revision)
 

@@ -25,6 +25,7 @@ class NativeOutcome(Enum):
 class SearchMethod(Enum):
     TOTAL_REWARD = auto()
     COLLATERAL = auto()
+    RESOURCE = auto()
     SINGLE_LANE_PACKING = auto()
     EXACT = auto()
     TRIP_FLOW = auto()

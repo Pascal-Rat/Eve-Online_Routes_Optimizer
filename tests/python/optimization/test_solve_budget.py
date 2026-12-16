@@ -22,7 +22,7 @@ def test_budget_uses_one_deadline_and_caps_each_phase(monkeypatch: pytest.Monkey
     monkeypatch.setattr("time.perf_counter", lambda: clock[0])
     budget = SolveBudget(10)
     assert budget.remaining(20) == 10
-    assert budget.initial_repair_deadline() == 102.5
+    assert budget.repair_deadline() == 102.5
     assert budget.exact_search_seconds(20) == 5
     assert budget.exact_search_seconds(2) == 8
     assert budget.exact_search_seconds(0) == 10
@@ -154,3 +154,39 @@ def test_unsupported_trip_flow_gives_exact_search_the_whole_budget(
     assert result.certificate.solver_status == "NATIVE_LIMIT"
     assert result.certificate.trip_flow_status is None
     assert "objective precision" in optimizer.steps[0].detail
+
+
+def test_retry_replays_the_old_visits_and_ignores_the_old_claims(
+    now: datetime, tiny_graph: UniverseGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+    from unittest.mock import Mock
+
+    problem = RouteProblem.from_snapshot(
+        make_snapshot(now, make_contract(now, 1, 101, 102, reward=100)),
+        tiny_graph,
+        constraints(now),
+    )
+    plan = RouteOptimizer(problem, tiny_graph).solve()
+    assert plan.total_reward_units == 100
+    previous = replace(
+        plan,
+        total_reward_units=999,
+        certificate=replace(plan.certificate, objective_units=999, best_bound_units=999),
+    )
+    monkeypatch.setattr(NativeRouteSolver, "build_initial_route", Mock(return_value=None))
+    retry = RouteOptimizer(problem, tiny_graph, config=SolverConfig(max_time_seconds=1e-9))
+    result = retry.solve(previous=previous)
+    assert result.total_reward_units == result.certificate.best_bound_units == 100
+    assert result.certificate.feasibility_verified
+    assert retry.steps[0].phase == "replay"
+    changed = RouteProblem.from_snapshot(
+        make_snapshot(now, make_contract(now, 2, 101, 102)),
+        tiny_graph,
+        constraints(now),
+    )
+    invalid = RouteOptimizer(changed, tiny_graph, config=SolverConfig(max_time_seconds=1e-9))
+    result = invalid.solve(previous=previous)
+    assert not result.selected_contract_ids
+    assert not result.certificate.feasibility_verified
+    assert result.certificate.status is ProofStatus.UNKNOWN

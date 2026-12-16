@@ -6,7 +6,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from eve_courier_optimizer.domain import SolveResult
+from eve_courier_optimizer.domain import PlannedWaypoint, SolveResult, planned_visits
 from eve_courier_optimizer.optimization.native_route_solver import NativeRouteSolver
 from eve_courier_optimizer.optimization.proof_certificate import build_solve_result
 from eve_courier_optimizer.optimization.reward_search import RewardSearchState
@@ -17,6 +17,7 @@ from eve_courier_optimizer.verification.exhaustive_optimum import (
     reference_skip_reason,
     solve_exhaustively,
 )
+from eve_courier_optimizer.verification.route_replay import VerifiedRoute, simulate_and_verify
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,7 +49,7 @@ class RouteOptimizer:
         self.steps: list[PhaseMeasurement] = []
         self._phase_start = 0.0
 
-    def solve(self) -> SolveResult:
+    def solve(self, *, previous: SolveResult | None = None) -> SolveResult:
         """Maximize reward first. Shortening the same manifest cannot improve its reward."""
         self.steps.clear()
         started = time.perf_counter()
@@ -58,6 +59,8 @@ class RouteOptimizer:
         if search.proven_infeasible:
             return build_solve_result(search)
 
+        if previous is not None and previous.certificate.feasibility_verified:
+            self._replay_previous(search, previous)
         solver = NativeRouteSolver(self.problem, self.graph)
         self._construct_route(search, solver, budget)
 
@@ -81,6 +84,20 @@ class RouteOptimizer:
             wall_time_seconds=time.perf_counter() - started,
             native_search_seconds=native_seconds,
         )
+
+    def _replay_previous(self, search: RewardSearchState, previous: SolveResult) -> None:
+        """Reuse only the visit order. The clock, available jobs or trip may have changed."""
+        visits = planned_visits(previous.travel_legs)
+        waypoints = {visit.system_id for visit in visits if isinstance(visit, PlannedWaypoint)}
+        if not waypoints.issubset(self.problem.constraints.intermediate_waypoints):
+            return
+        selected = previous.selected_contract_ids
+        if len(set(selected)) != len(selected):
+            return
+        replay = simulate_and_verify(self.problem, self.graph, visits, selected)
+        if replay.report.valid:
+            search.consider_route(VerifiedRoute(replay))
+            self._record_phase("replay", search)
 
     def _construct_route(
         self, search: RewardSearchState, solver: NativeRouteSolver, budget: SolveBudget
@@ -125,6 +142,12 @@ class RouteOptimizer:
             detail=result.strategy,
         )
 
+        if not search.finished and not budget.expired():
+            search.bound_remaining_reward()
+            self._record_phase("resources", search)
+            if search.incumbent is not None and not search.finished and not budget.expired():
+                self._improve_route(search, solver, (), budget.repair_deadline())
+
     def _improve_starting_route(
         self, search: RewardSearchState, solver: NativeRouteSolver, budget: SolveBudget
     ) -> None:
@@ -141,7 +164,7 @@ class RouteOptimizer:
             self.problem.endpoint_system_ids
         )
         if proposal or must_share_pickups:
-            self._improve_route(search, solver, proposal, budget.initial_repair_deadline())
+            self._improve_route(search, solver, proposal, budget.repair_deadline())
 
     def _improve_route(
         self,

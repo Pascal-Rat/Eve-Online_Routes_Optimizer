@@ -113,6 +113,7 @@ class CourierPlanner:
         excluded_contract_ids: frozenset[int] = frozenset(),
         max_candidates: int | None = None,
         solver_config: SolverConfig | None = None,
+        previous: SolveResult | None = None,
     ) -> RoutePlan:
         """Prepare and solve a fresh route, returning both the auditable input and result."""
 
@@ -134,7 +135,7 @@ class CourierPlanner:
             self.graph,
             config=solver_config,
             progress=self.progress,
-        ).solve()
+        ).solve(previous=previous)
         return RoutePlan(problem, result)
 
     def replan(
@@ -144,6 +145,7 @@ class CourierPlanner:
         *,
         max_candidates: int | None = None,
         solver_config: SolverConfig | None = None,
+        previous: SolveResult | None = None,
         at: datetime | None = None,
     ) -> RoutePlan:
         """Solve again from live execution state while preserving accepted commitments."""
@@ -157,6 +159,7 @@ class CourierPlanner:
             excluded_contract_ids=frozenset(state.completed_contract_ids),
             max_candidates=max_candidates,
             solver_config=solver_config,
+            previous=previous,
         )
         return replace(plan, source_trip=state)
 

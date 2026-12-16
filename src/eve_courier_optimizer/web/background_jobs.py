@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from eve_courier_optimizer.application.courier_trip import CourierTrip
 from eve_courier_optimizer.application.planner import CourierPlanner
-from eve_courier_optimizer.domain import ContractSnapshot
+from eve_courier_optimizer.domain import ContractSnapshot, SolveResult
 from eve_courier_optimizer.eve.esi import EsiClient, EsiError
 from eve_courier_optimizer.eve.zkill import ZkillClient, ZkillError
 from eve_courier_optimizer.routing.universe import UniverseGraph
@@ -85,6 +85,7 @@ class JobInputs:
     snapshot: ContractSnapshot | None
     trip: CourierTrip | None
     revision: int
+    previous: SolveResult | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +122,7 @@ def _run_job(
             body,
             observation=inputs.snapshot,
             trip=inputs.trip,
+            previous=inputs.previous,
             at=inputs.clock(),
         )
         connection.send(Completed(result, inputs.revision))
@@ -228,6 +230,7 @@ class BackgroundJobs:
             self.app.observation,
             self.app.trip,
             self.app.revision,
+            self.app.previous_result,
         )
         process = context.Process(
             target=_run_job, args=(inputs, requested, body, sending), daemon=True

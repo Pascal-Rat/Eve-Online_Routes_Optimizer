@@ -8,7 +8,7 @@ from enum import StrEnum
 
 from eve_courier_optimizer.application.courier_trip import CourierTrip
 from eve_courier_optimizer.application.planner import CourierPlanner, RoutePlan
-from eve_courier_optimizer.domain import ContractSnapshot
+from eve_courier_optimizer.domain import ContractSnapshot, SolveResult
 from eve_courier_optimizer.routing.candidates import CandidatePool
 from eve_courier_optimizer.web import requests
 
@@ -42,6 +42,7 @@ def compute_operation(
     observation: ContractSnapshot | None,
     trip: CourierTrip | None,
     at: datetime,
+    previous: SolveResult | None = None,
 ) -> OperationResult:
     graph = planner.graph
     if trip is not None and operation is not Operation.REPLAN:
@@ -75,6 +76,7 @@ def compute_operation(
                 trip,
                 max_candidates=replan.max_candidates,
                 solver_config=replan.solver_config,
+                previous=previous,
                 at=at,
             ),
         )
@@ -90,5 +92,6 @@ def compute_operation(
             request.constraints,
             max_candidates=request.max_candidates,
             solver_config=requests.read_solver_config(body),
+            previous=previous,
         ),
     )

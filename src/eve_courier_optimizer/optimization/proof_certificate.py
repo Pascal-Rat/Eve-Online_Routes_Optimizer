@@ -40,6 +40,7 @@ def _solver_status(search: RewardSearchState) -> SolverStatus:
     if search.reward_proven:
         return {
             SearchMethod.TOTAL_REWARD: SolverStatus.TRIVIAL_BOUND_MATCHED,
+            SearchMethod.RESOURCE: SolverStatus.RESOURCE_BOUND_MATCHED,
             SearchMethod.COLLATERAL: SolverStatus.NATIVE_COLLATERAL_OPTIMAL,
             SearchMethod.SINGLE_LANE_PACKING: SolverStatus.SINGLE_LANE_PACKING_OPTIMAL,
             SearchMethod.EXACT: SolverStatus.NATIVE_OPTIMAL,
@@ -47,7 +48,7 @@ def _solver_status(search: RewardSearchState) -> SolverStatus:
         }[method]
     if method is SearchMethod.TRIP_FLOW:
         return SolverStatus.TRIP_FLOW_BOUND
-    if method in (SearchMethod.EXACT, SearchMethod.SINGLE_LANE_PACKING):
+    if method in (SearchMethod.EXACT, SearchMethod.SINGLE_LANE_PACKING, SearchMethod.RESOURCE):
         return SolverStatus.NATIVE_LIMIT
     return SolverStatus.TIME_LIMIT
 
@@ -67,6 +68,8 @@ def build_solve_result(
     solver_version = __version__
     if search.method is SearchMethod.TOTAL_REWARD and search.reward_proven:
         solver_name = "Total reward bound"
+    elif search.method is SearchMethod.RESOURCE:
+        solver_name = "Fractional resource bound"
     elif search.method is SearchMethod.TRIP_FLOW:
         from eve_courier_optimizer._bounds import version
 

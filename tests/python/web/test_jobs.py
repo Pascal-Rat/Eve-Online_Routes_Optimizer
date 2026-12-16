@@ -171,3 +171,21 @@ def test_http_jobs_remain_responsive_and_reject_concurrent_mutations(
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_background_retry_keeps_a_replayable_route_and_drops_an_unaffordable_one(
+    jobs: BackgroundJobs, job_app: PlanningWorkspace
+) -> None:
+    job_app.scan({"regions": [10]})
+    job_app.solve(planning_payload())
+    previous = present(job_app.proposed_plan)
+    assert previous.result.selected_contract_ids == (9001,)
+    # The second worker has no time to rediscover the route from scratch.
+    retry = finish(jobs, jobs.start("solve", dict(planning_payload(), time_limit=1e-9)))
+    assert retry["status"] == "completed", retry
+    current = present(job_app.proposed_plan)
+    assert current.result.selected_contract_ids == previous.result.selected_contract_ids
+    assert current.result.total_reward_units == previous.result.total_reward_units
+    changed = finish(jobs, jobs.start("solve", dict(planning_payload(), collateral_isk="0")))
+    assert changed["status"] == "completed", changed
+    assert not present(job_app.proposed_plan).result.selected_contract_ids

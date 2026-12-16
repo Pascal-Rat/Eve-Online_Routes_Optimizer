@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from eve_courier_optimizer.domain import ProofStatus
+from eve_courier_optimizer.optimization.resource_bound import resource_ceiling
 from eve_courier_optimizer.optimization.search_evidence import (
     CollateralBound,
     NativeOutcome,
@@ -110,6 +111,11 @@ class RewardSearchState:
     def consider_route(self, candidate: VerifiedRoute) -> None:
         self._update(self.method, None, candidate)
 
+    def bound_remaining_reward(self) -> None:
+        ceiling = resource_ceiling(self.problem)
+        if ceiling < self._ceiling:
+            self._update(SearchMethod.RESOURCE, ceiling)
+
     def apply_collateral(self, result: CollateralBound) -> None:
         self._require_origin(result.problem)
         self._update(SearchMethod.COLLATERAL, result.upper_bound_units)
@@ -129,7 +135,7 @@ class RewardSearchState:
         self._require_origin(result.problem)
         if result.status is TripFlowStatus.INFEASIBLE:
             self._accept_infeasibility(SearchMethod.TRIP_FLOW)
-        elif result.upper_bound_units is not None:
+        elif result.upper_bound_units is not None and result.upper_bound_units <= self._ceiling:
             self._update(SearchMethod.TRIP_FLOW, result.upper_bound_units)
         self._trip_flow = result
 

@@ -16,7 +16,7 @@ class SolveBudget:
     def remaining(self, cap: float = math.inf) -> float:
         return max(0.0, min(cap, self.deadline - time.perf_counter()))
 
-    def initial_repair_deadline(self) -> float:
+    def repair_deadline(self) -> float:
         """Leave at least three quarters of the remaining budget for proof."""
         return min(self.deadline, time.perf_counter() + self.remaining() / 4)
 
