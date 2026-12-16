@@ -10,7 +10,7 @@ from benchmarks.torture.scenarios import Case
 from eve_courier_optimizer.optimization import SolverConfig
 
 
-def _serve(channel: Connection, config: SolverConfig) -> None:
+def _serve(channel: Connection, config: SolverConfig, extend_from: float | None) -> None:
     with channel:
         while True:
             try:
@@ -21,21 +21,26 @@ def _serve(channel: Connection, config: SolverConfig) -> None:
                 return
             case, expected = request
             try:
-                row = measure(case, config, expected)
+                row = measure(case, config, expected, extend_from=extend_from)
             except Exception:
                 row = {"status": "error", "error": format_exc()}
             channel.send(row)
 
 
 def run_cases(
-    cases: Iterable[Case], config: SolverConfig, previous: dict[str, str | None], *, watchdog: float
+    cases: Iterable[Case],
+    config: SolverConfig,
+    previous: dict[str, str | None],
+    *,
+    watchdog: float,
+    extend_from: float | None = None,
 ) -> Iterator[dict[str, object]]:
     """One warm process per run. Restart on a failed case without losing the next case."""
     pending = iter(cases)
     context = mp.get_context("spawn")
     while (case := next(pending, None)) is not None:
         parent, child = context.Pipe()
-        worker = context.Process(target=_serve, args=(child, config))
+        worker = context.Process(target=_serve, args=(child, config, extend_from))
         worker.start()
         child.close()
         try:

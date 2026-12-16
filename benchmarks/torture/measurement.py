@@ -1,6 +1,7 @@
 """Check returned routes and proofs outside the timed optimization interval."""
 
-from dataclasses import asdict
+import sys
+from dataclasses import asdict, replace
 from time import perf_counter
 
 from benchmarks import report
@@ -69,23 +70,56 @@ def check_optimum(result: SolveResult, optimum: int | None) -> None:
         )
 
 
-def measure(case: Case, config: SolverConfig, expected: str | None = None) -> dict[str, object]:
+def _worker_peak_mib() -> float | None:
+    """Process high-water mark, including the graph and any earlier cases."""
+    if sys.platform not in {"linux", "darwin"}:
+        return None
+    import resource
+
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak / (1024**2 if sys.platform == "darwin" else 1024)
+
+
+def measure(
+    case: Case,
+    config: SolverConfig,
+    expected: str | None = None,
+    *,
+    extend_from: float | None = None,
+) -> dict[str, object]:
     started = perf_counter()
     graph, problem = case.prepare()
     if expected and problem.fingerprint != expected:
         raise ValueError("input fingerprint changed since the previous run")
+    prepared = perf_counter()
+    previous = None
+    initial_fields = None
+    if extend_from is not None:
+        initial = replace(config, max_time_seconds=extend_from)
+        previous = RouteOptimizer(problem, graph, config=initial).solve()
+        verify_result(graph, problem, previous)
+        initial_fields = report.result_fields(problem, initial, previous)
     solver = RouteOptimizer(problem, graph, config=config)
     ready = perf_counter()
-    result = solver.solve()
+    result = solver.solve(previous=previous)
     finished = perf_counter()
     verify_result(graph, problem, result)
     scope, limits = problem.scope, problem.constraints
     security = limits.security
     terminal = limits.terminal_system_id
     row = report.result_fields(problem, config, result)
+    if previous is not None:
+        if previous.certificate.feasibility_verified and (
+            not result.certificate.feasibility_verified
+            or (result.total_reward_units, -result.finish_seconds)
+            < (previous.total_reward_units, -previous.finish_seconds)
+        ):
+            raise ValueError("extension lost a verified route")
+        row["initial"] = initial_fields
     row.update(
-        elapsed=finished - started,
-        preparation=ready - started,
+        worker_peak_mib=_worker_peak_mib(),
+        elapsed=prepared - started + (finished - ready),
+        preparation=prepared - started,
         solve_seconds=finished - ready,
         observed=scope.snapshot_fetched_at.isoformat(),
         sde=scope.sde_build_number,

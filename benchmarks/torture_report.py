@@ -21,6 +21,7 @@ FIELDS = (
     "workers",
     "solve_seconds",
     "preparation",
+    "worker_peak_mib",
     "reward",
     "bound",
     "units",
@@ -57,7 +58,22 @@ def observations(paths: list[Path]) -> list[dict[str, object]]:
                     display["reference_status"] = "checked"
                 if "error" in row:
                     display["error"] = str(row["error"]).splitlines()[-1]
-                cases.setdefault(key, []).append(display)
+                runs = cases.setdefault(key, [])
+                if not runs and "initial" in row:
+                    first = json_object(row["initial"], "initial")
+                    if first.get("fingerprint") != display["fingerprint"]:
+                        raise ValueError(f"{key} changed inputs during extension")
+                    before = {field: first[field] for field in FIELDS if field in first}
+                    runs.append(
+                        {
+                            **display,
+                            **before,
+                            "solve_seconds": first["solver_wall"],
+                            "worker_peak_mib": None,
+                            "reference_status": None,
+                        }
+                    )
+                runs.append(display)
     if not cases:
         raise ValueError("no measurements")
     return [

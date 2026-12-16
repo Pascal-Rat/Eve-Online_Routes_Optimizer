@@ -138,3 +138,58 @@ def test_generated_proofs_with_reusable_collateral(seed: int, reward: int) -> No
     assert plan.certificate.status is ProofStatus.PROVEN_OPTIMAL
     assert plan.certificate.feasibility_verified and plan.certificate.scope_untruncated
     assert plan.certificate.best_bound_units == plan.total_reward_units == reward
+
+
+def test_comparison_checks_proof_losses_and_cross_run_contradictions(tmp_path: Path) -> None:
+    baseline, candidate = tmp_path / "base.jsonl", tmp_path / "new.jsonl"
+    row = dict(
+        case="pinned",
+        seed=0,
+        seconds=5,
+        workers=4,
+        config={},
+        fingerprint="same",
+        verified=True,
+        reward=125,
+        bound=125,
+        status="proven_optimal",
+        elapsed=0.1,
+    )
+    baseline.write_text(json.dumps(row))
+    for reward in (124, 125):
+        candidate.write_text(
+            json.dumps(dict(row, status="feasible_not_proven", reward=reward, bound=150))
+        )
+        with pytest.raises(ValueError, match="Lower reward floor or proof rate"):
+            compare([baseline], [candidate], fail_on_regression=True)
+    candidate.write_text(json.dumps(dict(row, reward=126, bound=126)))
+    with pytest.raises(ValueError, match="contradicts"):
+        compare([baseline], [candidate])
+    candidate.write_text(json.dumps(dict(row, initial=dict(config={"max_time_seconds": 1}))))
+    with pytest.raises(ValueError, match="non-equivalent"):
+        compare([baseline], [candidate])
+    impossible = dict(row, status="proven_infeasible", reward=None, bound=None, verified=False)
+    for path in (baseline, candidate):
+        path.write_text(json.dumps(impossible))
+    assert "Infeasible" in compare([baseline], [candidate], fail_on_regression=True)
+
+
+def test_generalization_keeps_map_seeds_separate(tmp_path: Path) -> None:
+    path = tmp_path / "maps.jsonl"
+    row = dict(
+        case="cycle",
+        solver_seed=29,
+        seconds=5,
+        workers=4,
+        config={},
+        verified=True,
+        reward=125,
+        bound=125,
+        status="proven_optimal",
+        elapsed=0.1,
+    )
+    path.write_text(
+        "\n".join(json.dumps(dict(row, input_seed=i, fingerprint=str(i))) for i in [51, 55])
+    )
+    table = compare([path], [path])
+    assert "cycle-51" in table and "cycle-55" in table

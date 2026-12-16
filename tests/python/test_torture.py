@@ -90,3 +90,43 @@ def test_failure_text_cannot_end_the_data_element(tmp_path: Path) -> None:
     run = tmp_path / "failure.jsonl"
     run.write_text(json.dumps(dict(case="broken", status="error", error="</script><img src=x>")))
     assert "</script><img" not in render([run])
+
+
+def test_desktop_retries_use_the_actual_web_config_and_keep_both_attempts(tmp_path: Path) -> None:
+    from benchmarks.run_torture import solver_config
+    from eve_courier_optimizer.web.requests import read_solver_config
+
+    config = solver_config(True, None, None, None, False)
+    assert config == read_solver_config({})
+    assert solver_config(True, 1, 2, None, False) == read_solver_config(
+        {"time_limit": 1, "workers": 2}
+    )
+    assert solver_config(False, None, None, None, False).random_seed == 47
+    case = next(small_cases())
+    row = measure(case, config, extend_from=0.1)
+    path = tmp_path / "extension.jsonl"
+    path.write_text(json.dumps(dict(case=case.key, **row)) + "\n")
+    pair = observations([path])[0]
+    assert isinstance(pair["first"], dict) and isinstance(pair["last"], dict)
+    assert pair["first"]["seconds"] == 0.1 and pair["last"]["seconds"] == 60
+    assert pair["first"]["reward"] == pair["last"]["reward"] == 125
+
+
+def test_frozen_market_and_synthetic_regressions() -> None:
+    from benchmarks.run_torture import catalog, solver_config
+
+    expected = {
+        "empire-Jita-br-rolling-open-120-highlow-gates": 8_425_000_000,
+        "empire-Jita-dst-locked-loop-60-high-off": 5_800_000_000,
+        "generated-9301": 6850,
+        "alternate-9304": 3950,
+        "small-locked-loop-accepted-via1-service0-expiry10-slots1-wallet70-hold40-time55": None,
+    }
+    suites = ["empire", "generated", "alternate", "small"]
+    cases = {case.key: case for case in catalog(suites, None) if case.key in expected}
+    assert cases.keys() == expected.keys()
+    config = solver_config(True, 5, None, None, False)
+    for key, reward in expected.items():
+        row = measure(cases[key], config, extend_from=0.1)
+        assert row["status"] == ("proven_infeasible" if reward is None else "proven_optimal")
+        assert row["reward"] == row["bound"] == reward

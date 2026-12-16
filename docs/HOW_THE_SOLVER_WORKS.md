@@ -28,12 +28,41 @@ That is the best possible haul because every combination containing A earns at m
    For dense round trips with collateral paid at pickup and no tight deadlines, it can
    choose system visits first. It joins two halves at a common system, then assigns
    pickups and deliveries to visits. An overloaded leg rules out that loading plan.
-5. **Tighten an open gap.** Only if the search is unfinished, OR-Tools counts trips
-   between systems, accounting for hold space and job combinations already ruled out.
-   It can suggest jobs and lower the ceiling. The route still has to pass replay.
+5. **Tighten an open gap.** If the general exact search stops early with time left,
+   price the time each parcel spends in the hold and the collateral it ties up. Try
+   another round of route repair even when the wallet solver has no suggested jobs.
+   OR-Tools can then count trips between systems and exclude job combinations already
+   ruled out. Every proposed route still has to pass replay.
 
 The solver stops proving reward when the verified route meets the ceiling or the exact
 search exhausts all better choices. It can then shorten the route for the same jobs.
+
+## Extending a search
+
+Repeat Solve or Replan while the previous proposal is current in the desktop app.
+The engine replays the old pickup, delivery and waypoint order against the current
+graph, clock, cargo, wallet and commitments. It recomputes the reward and finish time.
+A valid route sets a floor for the new search. Only more reward or the same reward in
+less time can replace it. The new search must establish its own proof.
+
+A changed market or a later departure can invalidate the old route. A fresh scan or
+a restart clears the in-memory proposal. Standalone calls are independent unless
+the caller passes the earlier result to `RouteOptimizer.solve(previous=result)`.
+
+## How the resource bound works
+
+A 100 m³ ship flying for 60 seconds can supply at most 6,000 m³-seconds of transport.
+A 40 m³ parcel with a shortest flight of 30 seconds uses at least 1,200 of those.
+During pickup and delivery service, the whole ship is stationary. Deduct mandatory
+service once and charge each optional job for its own two stops.
+
+With reusable collateral the same reasoning applies to ISK-seconds in flight. With
+up-front collateral use the remaining wallet instead. Any nonnegative weighted sum
+of the two constraints holds for every feasible manifest. The solver tries each
+resource alone and three mixtures. For each, allow a fraction of the last job in
+reward-per-cost order, then round the reward down to integer units. Exact ratios
+keep this ceiling valid even above the precision range of floating point. The
+smallest of these ceilings is still at least the true optimum.
 
 ## Reading the result
 
@@ -63,4 +92,5 @@ ceiling against that reward. Equality proves the optimum.
 | Repeated trips on one lane | [Pack each trip](../native/single_lane_packing.cpp) |
 | Jobs first | [Choose contracts](../native/contract_selection.cpp), then [order stops](../native/stop_order_search.cpp) |
 | Visits first | [Join round trips](../native/system_itineraries.cpp), then [assign cargo](../native/itinerary_assignment.cpp) |
+| Time, space and collateral | [Fractional bound](../src/eve_courier_optimizer/optimization/resource_bound.py) |
 | The optional OR-Tools bound | [Trip flow](../native/bounds/trip_flow_bound.cpp) |

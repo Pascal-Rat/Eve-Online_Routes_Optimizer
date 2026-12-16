@@ -58,6 +58,7 @@ p { font-size:14px; max-width:94ch; margin-top:7px } .pager { margin-top:14px }
       <option value="suite">Source</option><option value="mode">Collateral</option>
       <option value="finish">Finish</option><option value="size">Eligible contracts</option>
       <option value="horizon">Flight budget</option><option value="seconds">Solver budget</option>
+      <option value="workers">Workers</option>
       <option value="ship">Ship profile</option><option value="hub">Start hub</option>
       <option value="bands">Security</option><option value="avoid">Avoidance</option>
       <option value="solver_status">Solver result</option>
@@ -83,7 +84,7 @@ p { font-size:14px; max-width:94ch; margin-top:7px } .pager { margin-top:14px }
   <p>Gap shows how much more the ceiling allows relative to the verified reward. It does not measure money actually missed. Change compares the latest reward with the first. Market rewards use ISK. Simulations use points.</p>
   <div class="scroll"><table>
     <thead><tr><th>Case ID</th><th>Outcome</th><th>Eligible</th><th>Selected</th><th>Reward</th><th>Change</th>
-      <th>Ceiling</th><th>Gap</th><th>Flight</th><th>Solve</th><th>Budget</th><th>Result detail</th></tr></thead>
+      <th>Ceiling</th><th>Gap</th><th>Flight</th><th>Solve</th><th>Budget</th><th>Workers</th><th>Peak MiB</th><th>Result detail</th></tr></thead>
     <tbody id="cases"></tbody>
   </table></div>
   <div class="flex pager"><small id="range"></small><div class="flex">
@@ -92,6 +93,7 @@ p { font-size:14px; max-width:94ch; margin-top:7px } .pager { margin-top:14px }
 </section>
 <details><summary>How to read these results</summary>
   <p>Optimal means the route earned the maximum reward for the eligible listings. The benchmark normally skips shortening an equally profitable flight. Solve time excludes market preparation, the final replay check and the independent small-case model.</p>
+  <p>Peak MiB is the highest resident memory of the worker process so far, including its graph and earlier cases. A dash means unavailable. A two-stage run shows its initial solve under First sweep and its extension under Latest per case.</p>
   <p>The archived and newly captured markets have different observation times and map builds. Activity uses an ESI ship-kill threshold. Gates uses recorded gate incidents. Neither predicts future safety. Off preserves the selected security bands.</p>
   <p>Try “Jita dst 120 activity” in the search box for two-hour deep space transport trips. The alternate suite switches the collateral rule for the same generated map, wallet and jobs. Scale tests append jobs to a fixed market. Small cases deliberately include conflicting obligations. Avoid comparing percentages across unrelated case mixes.</p>
 </details>
@@ -140,6 +142,7 @@ function groupName(r, field) {
     case "bands": return market ? parts[6] : "Synthetic";
     case "avoid": return market ? parts[7] : "Synthetic";
     case "seconds": return time(value);
+    case "workers": return fmt(value);
     case "horizon": return value && value % 60 === 0 ? fmt(value/60)+" min" : time(value);
     default: return value ?? "—";
   }
@@ -193,7 +196,7 @@ function drawCases(rows) {
     const gap = r.gap == null || (!r.reward && r.bound) ? "—" : fmt(r.gap*100)+"%";
     for (const value of [fmt(r.eligible),fmt(r.selected),reward(r.reward),
           (r.delta > 0 ? "+" : "")+reward(r.delta),reward(r.bound),gap,
-          r.verified ? time(r.finish_seconds) : "—",time(r.solve_seconds),time(r.seconds),r.error || r.solver_status]) {
+          r.verified ? time(r.finish_seconds) : "—",time(r.solve_seconds),time(r.seconds),fmt(r.workers),fmt(r.worker_peak_mib),r.error || r.solver_status]) {
       add(tr,"td",value);
     }
   }

@@ -7,6 +7,7 @@ import math
 import sys
 from collections import Counter
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from statistics import median
 
@@ -21,6 +22,7 @@ from benchmarks.torture.scenarios import (
 from benchmarks.torture.worker import run_cases
 from eve_courier_optimizer.jsonio import json_object, json_string
 from eve_courier_optimizer.optimization import SolverConfig
+from eve_courier_optimizer.web.requests import read_solver_config
 
 SUITES = ("small", "generated", "alternate", "scale", "empire", "snapshot")
 PROVED = {"proven_optimal", "proven_infeasible"}
@@ -76,15 +78,36 @@ def runner_digest() -> str:
     return digest.hexdigest()
 
 
+def solver_config(
+    desktop: bool, seconds: float | None, workers: int | None, seed: int | None, shorten: bool
+) -> SolverConfig:
+    if desktop:
+        body: dict[str, object] = {}
+        if seconds is not None:
+            body["time_limit"] = seconds
+        if workers is not None:
+            body["workers"] = workers
+        config = read_solver_config(body)
+        return config if seed is None else replace(config, random_seed=seed)
+    return SolverConfig(
+        max_time_seconds=1.0 if seconds is None else seconds,
+        num_workers=1 if workers is None else workers,
+        random_seed=47 if seed is None else seed,
+        minimize_finish_time_after_proof=shorten,
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--suite", choices=SUITES, nargs="+")
     parser.add_argument("--snapshot", type=Path, help="saved scan from the bundled SDE")
     parser.add_argument("--output", type=Path, required=True, help="new JSONL file")
-    parser.add_argument("--time-limit", type=float, default=1.0, help="solver seconds per case")
-    parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--desktop", action="store_true", help="use the UI solver defaults")
+    parser.add_argument("--time-limit", type=float, help="solver seconds per case")
+    parser.add_argument("--workers", type=int)
+    parser.add_argument("--seed", type=int, help="search seed, independent of map seeds")
     parser.add_argument(
-        "--seed", type=int, default=47, help="search seed, independent of map seeds"
+        "--extend-from", type=float, help="first solve for this many seconds and reuse its route"
     )
     parser.add_argument("--shorten", action="store_true", help="spend spare time on route duration")
     selection = parser.add_mutually_exclusive_group()
@@ -93,12 +116,9 @@ def main() -> int:
     args = parser.parse_args()
     suites = args.suite or [s for s in SUITES if s != "snapshot" or args.snapshot]
     try:
-        config = SolverConfig(
-            max_time_seconds=args.time_limit,
-            num_workers=args.workers,
-            random_seed=args.seed,
-            minimize_finish_time_after_proof=args.shorten,
-        )
+        config = solver_config(args.desktop, args.time_limit, args.workers, args.seed, args.shorten)
+        if args.extend_from is not None and not 0 < args.extend_from < math.inf:
+            parser.error("--extend-from must be positive and finite")
         previous = open_cases(args.retry) if args.retry else {}
         requested = set(previous) if args.retry else set(args.case or ())
         cases = {c.key: c for c in catalog(suites, args.snapshot)}
@@ -126,16 +146,20 @@ def main() -> int:
     except OSError as error:
         parser.error(str(error))
     # Includes cold imports, input preparation, external validation and process startup.
-    watchdog = args.time_limit + 30
+    assert config.max_time_seconds is not None
+    watchdog = config.max_time_seconds + (args.extend_from or 0) + 30
     with stream:
         for index, row in enumerate(
-            run_cases(cases.values(), config, previous, watchdog=watchdog), 1
+            run_cases(
+                cases.values(), config, previous, watchdog=watchdog, extend_from=args.extend_from
+            ),
+            1,
         ):
             record = {
                 **metadata,
-                "seed": args.seed,
-                "seconds": args.time_limit,
-                "workers": args.workers,
+                "seed": config.random_seed,
+                "seconds": config.max_time_seconds,
+                "workers": config.num_workers,
                 **row,
             }
             print(json.dumps(record, sort_keys=True, allow_nan=False), file=stream, flush=True)

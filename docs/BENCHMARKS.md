@@ -80,6 +80,70 @@ allows 30 extra seconds. A timeout can leave a valid route with an open proof. T
 limit on possible improvement. A crash, failed validation or unfinished independent check exits
 nonzero after saving the other rows.
 
+## Replay desktop settings and extend a route
+
+`--desktop` reads the same defaults as the web request handler. The current settings
+are 60 seconds, four workers, seed zero and duration refinement enabled. Override the
+budget and worker count to compare the same market across machines.
+
+```bash
+for workers in 1 4; do
+  for seconds in 5 15 60 300; do
+    python -m benchmarks.run_torture --desktop --workers "$workers" --time-limit "$seconds" \
+      --snapshot benchmarks/results/market.json --suite empire snapshot \
+      --case snapshot-Jita-freighter-locked-loop-120-highlow-off \
+        empire-Jita-dst-locked-loop-120-high-off snapshot-Jita-br-locked-loop-60-high-off \
+        empire-Amarr-br-rolling-open-120-highlow-gates snapshot-Amarr-dst-rolling-fixed-30-high-off \
+      --output "benchmarks/results/panel-$workers-$seconds.jsonl"
+  done
+done
+```
+
+Each panel row starts fresh. For a paired extension use the following command.
+The initial five seconds and the extra fifteen seconds are separate allowances.
+The JSONL includes both observations. The command fails if the extension loses a
+verified reward or takes longer to fly at equal reward. The report shows the first
+solve and the extension separately. `--retry` selects unfinished inputs for a fresh
+solve and checks their fingerprints. It does not import visits from a results file.
+
+```bash
+python -m benchmarks.run_torture --desktop --extend-from 5 --time-limit 15 \
+  --snapshot benchmarks/results/market.json --suite empire snapshot \
+  --case empire-Jita-br-locked-open-120-high-gates snapshot-Jita-br-rolling-loop-120-highlow-off \
+    snapshot-Jita-br-rolling-loop-120-highlow-activity snapshot-Jita-freighter-locked-loop-120-highlow-off \
+    snapshot-Amarr-br-locked-open-120-highlow-off snapshot-Amarr-freighter-locked-open-60-highlow-off \
+  --output benchmarks/results/extensions.jsonl
+```
+
+On Linux and macOS, `worker_peak_mib` includes the graph and earlier cases in that
+process. Run one case per process to isolate its peak. Keep separate reports for
+different snapshots, budgets or worker counts. The HTML groups by case ID.
+
+## Regression checks
+
+The normal pytest run includes fixed Empire and generated optima, an infeasible
+commitment, route extensions and the 1,024/1,025 transition. The single-lane packer
+uses an explicit stack through the native 65,535-task maximum. It can skip a job
+when an earlier, higher or equal paying job was skipped on the same branch and
+uses no more space or collateral. The general trip-flow model still limits its
+size to 1,024 tasks and 256 systems. Its exclusion leaves native search available.
+
+Keep an untouched market snapshot for each comparison. Test new maps after deciding
+on the algorithm. Record their seeds and use fresh seeds for the next development cycle.
+This example uses 36 maps from the December evaluation.
+
+```bash
+python -m benchmarks.run_generalization --input-seeds {20401..20436} \
+  --workers 1 --time-limit 1 --solver-seed 47 --output maps.jsonl
+python -m benchmarks.compare_results --baseline old.jsonl --candidate new.jsonl --fail-on-regression
+```
+
+The comparator checks matching inputs, solver settings and extension settings.
+It rejects contradictory bounds and unverified routes, and accepts paired proofs
+of infeasibility. The optional switch fails if the minimum verified reward or the
+fraction of runs proving optimality drops in any group. Repeat timing-sensitive
+cases in isolation before attributing a change to the solver.
+
 ## See where solve time goes
 
 ```bash
@@ -92,9 +156,9 @@ the search method or fallback. **States** counts search nodes. **Exclusions** co
 proven impossible groups passed to OR-Tools.
 Use `--output trace.jsonl` for machine-readable results.
 
-All phases share one deadline. Initial repair can use a quarter of the remaining time.
+All phases share one deadline. Initial repair and post-search repair can each use a quarter of the time remaining at their start.
 When the trip model fits, exact search reserves up to half the remaining time for
-OR-Tools, capped at 10 seconds by default. The reward benchmarks skip duration refinement.
+repair and OR-Tools, capped at 10 seconds by default. The reward benchmarks skip duration refinement unless enabled.
 
 ## Compare revisions
 
