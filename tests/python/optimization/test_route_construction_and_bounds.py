@@ -328,3 +328,64 @@ def test_initial_route_honours_active_load_and_reuses_only_released_funds(
             [PlannedAction(ActionKind.PICKUP, 2), PlannedAction(ActionKind.DELIVERY, 2)]
         )
     assert route.simulation.visits == tuple(expected)
+
+
+def test_parallel_repair_keeps_original_start_and_checks_every_new_route(
+    now: datetime, tiny_graph: UniverseGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    problem = RouteProblem.from_snapshot(
+        make_snapshot(
+            now,
+            *(make_contract(now, i, 101, 101, reward=40 - 10 * i) for i in (1, 2, 3)),
+        ),
+        tiny_graph,
+        constraints(now, horizon=80),
+    )
+
+    def route(contract: int) -> VerifiedRoute:
+        visits = (
+            PlannedAction(ActionKind.PICKUP, contract),
+            PlannedAction(ActionKind.DELIVERY, contract),
+        )
+        return VerifiedRoute.verify(problem, tiny_graph, visits, (contract,))
+
+    original, incumbent = route(3), route(2)
+    builder = NativeRouteSolver(problem, tiny_graph)
+    monkeypatch.setattr("os.cpu_count", lambda: 3)
+    indexed = Mock()
+    monkeypatch.setattr(builder.native, "indexed", indexed)
+
+    def repair(
+        visits: list[int], preferred: list[int], ceiling: int, seed: int, seconds: float
+    ) -> list[int]:
+        assert 0 < seconds <= 86400
+        # The lower-paying original is the only one that finds the best job.
+        return [1, -1] if visits == [3, -3] else visits
+
+    indexed.improve_route.side_effect = repair
+    best = builder.improve_route(
+        incumbent, (), ceiling=60, seed=47, deadline=math.inf, workers=4, starting_route=original
+    )
+    assert best is not None and best.reward_units == 30
+    assert sorted((c.args[0], c.args[3]) for c in indexed.improve_route.call_args_list) == [
+        ([2, -2], 47),
+        ([2, -2], 48),
+        ([3, -3], 47),
+    ]
+
+    indexed.improve_route.reset_mock()
+    indexed.improve_route.side_effect = None
+    indexed.improve_route.return_value = [3, -3]
+    assert (
+        builder.improve_route(
+            incumbent, (), ceiling=60, seed=47, deadline=math.inf, starting_route=original
+        )
+        is incumbent
+    )
+    indexed.improve_route.assert_called_once()
+
+    # An invalid proposal cannot be ignored just because another worker
+    # already found an improvement.
+    indexed.improve_route.side_effect = [[1, -1], [-3, 3]]
+    with pytest.raises(RuntimeError, match="failed independent verification"):
+        builder.improve_route(incumbent, (), ceiling=60, seed=47, deadline=math.inf, workers=2)

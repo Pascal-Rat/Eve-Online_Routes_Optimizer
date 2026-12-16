@@ -132,7 +132,8 @@ class RouteOptimizer:
             return
 
         seconds = budget.exact_search_seconds(trip_flow_limit)
-        result = solver.maximize_reward(search.incumbent, seconds, self.config.num_workers)
+        starting_route = search.incumbent
+        result = solver.maximize_reward(starting_route, seconds, self.config.num_workers)
         search.apply_native(result)
         self._record_phase(
             "exact",
@@ -146,7 +147,14 @@ class RouteOptimizer:
             search.bound_remaining_reward()
             self._record_phase("resources", search)
             if search.incumbent is not None and not search.finished and not budget.expired():
-                self._improve_route(search, solver, (), budget.repair_deadline())
+                self._improve_route(
+                    search,
+                    solver,
+                    (),
+                    budget.repair_deadline(),
+                    workers=self.config.num_workers,
+                    starting_route=starting_route,
+                )
 
     def _improve_starting_route(
         self, search: RewardSearchState, solver: NativeRouteSolver, budget: SolveBudget
@@ -172,6 +180,9 @@ class RouteOptimizer:
         solver: NativeRouteSolver,
         proposal: tuple[int, ...],
         deadline: float,
+        *,
+        workers: int = 1,
+        starting_route: VerifiedRoute | None = None,
     ) -> None:
         assert search.upper_bound_units is not None
         candidate = solver.improve_route(
@@ -180,6 +191,8 @@ class RouteOptimizer:
             ceiling=search.upper_bound_units,
             seed=self.config.random_seed,
             deadline=deadline,
+            workers=workers,
+            starting_route=starting_route,
         )
         if candidate:
             search.consider_route(candidate)

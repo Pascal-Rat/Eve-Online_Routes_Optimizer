@@ -31,11 +31,37 @@ That is the best possible haul because every combination containing A earns at m
 5. **Tighten an open gap.** If the general exact search stops early with time left,
    price the time each parcel spends in the hold and the collateral it ties up. Try
    another round of route repair even when the wallet solver has no suggested jobs.
+   With several workers, try different random seeds within the same time allowance.
+   If exact search changed the route, one worker also tries the earlier route.
+   Replay each new proposal and keep the best verified result.
    OR-Tools can then count trips between systems and exclude job combinations already
    ruled out. Every proposed route still has to pass replay.
 
 The solver stops proving reward when the verified route meets the ceiling or the exact
 search exhausts all better choices. It can then shorten the route for the same jobs.
+
+## How the jobs-first search rules out a route
+
+Suppose two jobs go from Jita to Amarr. The first pays at least as much, needs
+no more cargo space or collateral, and has equally generous or later deadlines.
+Once the solver has explored routes taking the first, it can skip routes taking
+only the second. Replacing the second with the first would work just as well.
+It still checks whether **both** can travel. For a fixed set of jobs, parcels
+with identical pickup requirements can be collected in one consistent order
+when their destinations, resource requirements and time windows also match.
+
+The solver reserves service time for the fewest jobs that could improve the
+best reward. It drops rejected jobs from that estimate as it goes. If the route
+still needs 12M ISK and an 8M job becomes impossible, three 5M jobs now need
+six service stops. A pickup and delivery for the rejected job cannot count.
+
+On a symmetric map, every route has to connect the remaining distinct systems.
+Shortcut repeated visits, keeping the current position and any required finish
+as endpoints. The intermediate systems form a path, so a minimum spanning tree
+between them costs at most as many jumps. Add the cheapest link from the current
+position and, for a required finish, the cheapest link to it. If even that total
+exceeds the jump budget, no visit order can work. A route that passes the test
+still needs a legal pickup and delivery order.
 
 ## Extending a search
 

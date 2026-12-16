@@ -70,6 +70,69 @@ int TaskSet::nextSetBit(int start) const {
     return -1;
 }
 
+// Shortcut any feasible continuation to the first visit to each distinct
+// intermediate system. The interior of that path spans them all. Even a
+// minimum spanning tree plus the cheapest links to its ends must fit.
+bool StopOrderSearch::canConnectStops(int system, int budget) const {
+    // Prim's quadratic scan pays off on medium manifests. Outside this
+    // range the ordinary reachability checks and exact search still run.
+    constexpr int maxTasks = 24;
+    int count = waiting.count() + onBoard.count();
+    if (!problem.symmetric || count < 7 || count > maxTasks) {
+        return true;
+    }
+    std::array<int, std::size_t{2} * maxTasks> stops;
+    int size = 0;
+    auto add = [&](int stop) {
+        if (stop == system || stop == problem.finishSystem) {
+            return;
+        }
+        for (int i = 0; i < size; ++i) {
+            if (stops[i] == stop) {
+                return;
+            }
+        }
+        stops[size++] = stop;
+    };
+    waiting.forEach([&](int i) {
+        add(taskAt(i).pickup);
+        add(taskAt(i).delivery);
+    });
+    onBoard.forEach([&](int i) { add(taskAt(i).delivery); });
+    if (size < 2) {
+        return true;
+    }
+
+    int first = problem.distance[system][stops[0]];
+    int last = problem.jumpsToFinish(stops[0]);
+    std::array<int, std::size_t{2} * maxTasks> cheapest;
+    for (int i = 1; i < size; ++i) {
+        first = std::min(first, problem.distance[system][stops[i]]);
+        last = std::min(last, problem.jumpsToFinish(stops[i]));
+        cheapest[i] = problem.distance[stops[0]][stops[i]];
+    }
+    int cost = first + last;
+    for (int i = 1; i < size; ++i) {
+        int next = i;
+        for (int j = i + 1; j < size; ++j) {
+            if (cheapest[j] < cheapest[next]) {
+                next = j;
+            }
+        }
+        cost += cheapest[next];
+        if (cost > budget) {
+            return false;
+        }
+        std::swap(stops[i], stops[next]);
+        std::swap(cheapest[i], cheapest[next]);
+        const auto& from = problem.distance[stops[i]];
+        for (int j = i + 1; j < size; ++j) {
+            cheapest[j] = std::min(cheapest[j], from[stops[j]]);
+        }
+    }
+    return true;
+}
+
 bool StopOrderSearch::canReachRemainingStops(const StopState& current) const {
     int remainingJumps = jumpLimit - current.jumps;
     if (!crossings.empty()) {
@@ -110,7 +173,7 @@ bool StopOrderSearch::canReachRemainingStops(const StopState& current) const {
     int distanceToFinish = problem.jumpsToFinish(current.system);
     Amount minimumJumps =
         returnJumps + (carryingDedicatedLoad ? distanceToFinish : -distanceToFinish);
-    return minimumJumps <= remainingJumps;
+    return minimumJumps <= remainingJumps && canConnectStops(current.system, remainingJumps);
 }
 
 bool StopOrderSearch::prepareVisitChoices(StopState& current) {
@@ -177,6 +240,10 @@ bool StopOrderSearch::tryNextVisit(StopState& current, StopState& next) {
     for (int taskIndex = waiting.nextSetBit(current.nextAction - taskCount); taskIndex >= 0;
          taskIndex = waiting.nextSetBit(taskIndex + 1)) {
         const auto& task = taskAt(taskIndex);
+        if (taskCount <= int(previousPickup.size()) &&
+            (waiting.firstWord() & previousPickup[taskIndex])) {
+            continue;
+        }
         bool isWaypoint = task.kind == TaskKind::Waypoint;
         if (!isWaypoint && (onBoard.count() >= problem.parcelLimit ||
                             task.volume > problem.cargoCapacity - current.load)) {
@@ -216,6 +283,30 @@ void StopOrderSearch::applyOrUndoVisit(int chosenAction) {
     }
 }
 
+void StopOrderSearch::indexEquivalentPickups() {
+    // Equivalent pickups can always be relabelled in manifest order.
+    // Rewards do not matter here because every job must be delivered.
+    // With locked collateral the entire manifest has already been funded.
+    int count = int(manifest.size());
+    if (count <= int(previousPickup.size())) {
+        for (int i = 0; i < count; ++i) {
+            previousPickup[i] = 0;
+            const auto& job = taskAt(i);
+            for (int j = i - 1; j >= 0; --j) {
+                const auto& other = taskAt(j);
+                if (job.pickup == other.pickup && job.delivery == other.delivery &&
+                    job.kind == other.kind && job.volume == other.volume &&
+                    job.latestPickup == other.latestPickup &&
+                    job.deliveryLimit == other.deliveryLimit &&
+                    (!problem.rollingCollateral || job.collateral == other.collateral)) {
+                    previousPickup[i] = std::uint64_t{1} << j;
+                    break;
+                }
+            }
+        }
+    }
+}
+
 bool StopOrderSearch::findFeasibleOrder(std::span<const int> tasks, int maxJumps) {
     manifest = tasks;
     jumpLimit = maxJumps;
@@ -232,6 +323,7 @@ bool StopOrderSearch::findFeasibleOrder(std::span<const int> tasks, int maxJumps
         hasDeadlines |= task.latestPickup < problem.horizonSeconds ||
                         task.deliveryLimit < problem.horizonSeconds;
     }
+    indexEquivalentPickups();
     // A heap-backed stack also handles manifests with thousands of actions.
     stack[0] = {0, 0, 0, problem.initialLoad, problem.reservedCollateral};
     int depth = 0;

@@ -56,6 +56,8 @@ class StopOrderSearch {
     const CrossingLowerBound& crossings;
     ArrivalCache arrivals;
     TaskSet waiting, onBoard;
+    // One bit for the preceding interchangeable pickup, for single-word sets.
+    std::array<std::uint64_t, 64> previousPickup{};
     std::vector<StopState> stack;
     std::vector<Amount> pickupTimes;
     std::span<const int> manifest;
@@ -63,6 +65,8 @@ class StopOrderSearch {
     int jumpLimit = 0;
 
     const RouteTask& taskAt(int i) const { return problem.tasks[manifest[i]]; }
+    void indexEquivalentPickups();
+    bool canConnectStops(int system, int budget) const;
     bool canReachRemainingStops(const StopState& current) const;
     bool prepareVisitChoices(StopState& current);
     bool tryNextVisit(StopState& current, StopState& next);

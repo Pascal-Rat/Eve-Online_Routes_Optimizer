@@ -534,3 +534,103 @@ def test_selection_and_stop_order_charge_the_same_service_time(
     assert route is not None and route.reward_units == expected_reward
     shortest, complete = solver.minimize_manifest_jumps(route, 1)
     assert complete and shortest.simulation.finish_seconds == finish
+
+
+@pytest.mark.parametrize(("finish", "required"), [(-1, 7), (0, 8), (8, 8)])
+def test_stop_tree_counts_only_the_links_required_by_the_finish(finish: int, required: int) -> None:
+    from eve_courier_optimizer._native import IndexedRouteProblem
+
+    # Seven distinct intermediate systems on a complete graph. Repeated visits
+    # to the same system and the starting waypoint need no extra jumps.
+    for budget in (required - 1, required):
+        problem = IndexedRouteProblem(
+            jump_distances=[[int(i != j) for j in range(11)] for i in range(11)],
+            tasks=[(i, i, 0, 0, 0, budget, budget, 3) for i in (*range(8), 3)],
+            finish_system=finish,
+            horizon_seconds=budget,
+            seconds_per_jump=1,
+            service_seconds=0,
+            parcel_limit=0,
+            cargo_capacity=0,
+            collateral_budget=0,
+            rolling_collateral=False,
+        )
+        answer = problem.maximize_reward(-1, 1).search
+        assert answer.complete
+        if budget < required:
+            assert answer.reward == -1 and answer.explored_states == 1
+        else:
+            assert answer.reward == 0 and answer.route is not None
+            assert sorted(answer.route) == list(range(1, 10))
+
+
+def test_interchangeable_parcels_need_only_one_pickup_order() -> None:
+    from eve_courier_optimizer._native import IndexedRouteProblem
+
+    # The last return jump does not fit. Trying permutations of the same
+    # parcels cannot help, even when the rewards on their labels differ.
+    count = 14
+    budget = 2 * count
+    problem = IndexedRouteProblem(
+        jump_distances=[[int(i != j) for j in range(11)] for i in range(11)],
+        tasks=[(1, 2, 1, 1, i, budget, budget, 1) for i in range(count)],
+        finish_system=0,
+        horizon_seconds=budget,
+        seconds_per_jump=1,
+        service_seconds=0,
+        parcel_limit=1,
+        cargo_capacity=1,
+        collateral_budget=count,
+        rolling_collateral=False,
+    )
+    answer = problem.maximize_reward(-1, 1).search
+    assert answer.complete and answer.reward == -1
+    assert answer.explored_states <= 2 * count + 1
+
+
+def test_identical_lane_with_different_pickup_expiry_requires_the_urgent_job_first() -> None:
+    from eve_courier_optimizer._native import IndexedRouteProblem
+
+    problem = IndexedRouteProblem(
+        jump_distances=[[0, 1], [1, 0]],
+        tasks=[(0, 1, 1, 1, 9, 3, 3, 0), (0, 1, 1, 1, 8, 0, 3, 0)],
+        finish_system=-1,
+        horizon_seconds=3,
+        seconds_per_jump=1,
+        service_seconds=0,
+        parcel_limit=1,
+        cargo_capacity=1,
+        collateral_budget=1,
+        rolling_collateral=True,
+    )
+    answer = problem.maximize_reward(-1, 1).search
+    assert answer.complete and answer.reward == 17
+    assert answer.route == [2, -2, 1, -1]
+
+
+@pytest.mark.parametrize(("volume", "funds"), [(6, 5), (5, 6)])
+def test_cheaper_siblings_can_win_together_after_a_rejected_job(volume: int, funds: int) -> None:
+    from eve_courier_optimizer._native import IndexedRouteProblem
+
+    # Seven seconds cover exactly three jumps and two pickup/delivery pairs.
+    # The unreachable listing must drop out of the service-time estimate.
+    problem = IndexedRouteProblem(
+        jump_distances=[[0, 3, 9], [3, 0, 6], [9, 6, 0]],
+        tasks=[
+            (0, 2, 1, 1, 20, 7, 7, 0),
+            (0, 1, volume, funds, 9, 7, 7, 0),
+            (0, 1, 5, 5, 8, 7, 7, 0),
+            (0, 1, 5, 5, 8, 7, 7, 0),
+        ],
+        finish_system=-1,
+        horizon_seconds=7,
+        seconds_per_jump=1,
+        service_seconds=1,
+        parcel_limit=2,
+        cargo_capacity=10,
+        collateral_budget=10,
+        rolling_collateral=False,
+    )
+    answer = problem.maximize_reward(9, 1).search
+    assert answer.complete and answer.reward == 16
+    assert answer.route is not None and sorted(answer.route) == [-4, -3, 3, 4]
