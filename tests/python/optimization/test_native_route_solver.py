@@ -564,6 +564,31 @@ def test_stop_tree_counts_only_the_links_required_by_the_finish(finish: int, req
             assert sorted(answer.route) == list(range(1, 10))
 
 
+@pytest.mark.parametrize("count", [6, 7, 24, 25])
+def test_stop_tree_limits_only_affect_when_impossible_routes_are_rejected(count: int) -> None:
+    from eve_courier_optimizer._native import IndexedRouteProblem
+
+    # Two distinct stops per mandatory parcel fill the tree's entire buffer
+    # at 24 tasks. Every route needs exactly two jumps per parcel.
+    systems = range(2 * count + 1)
+    budget = 2 * count - 1
+    problem = IndexedRouteProblem(
+        jump_distances=[[int(i != j) for j in systems] for i in systems],
+        tasks=[(2 * i + 1, 2 * i + 2, 1, 1, 0, budget, budget, 1) for i in range(count)],
+        finish_system=-1,
+        horizon_seconds=budget,
+        seconds_per_jump=1,
+        service_seconds=0,
+        parcel_limit=1,
+        cargo_capacity=1,
+        collateral_budget=count,
+        rolling_collateral=False,
+    )
+    answer = problem.maximize_reward(-1, 1).search
+    assert answer.complete and answer.reward == -1
+    assert (answer.explored_states == 1) == (7 <= count <= 24)
+
+
 def test_interchangeable_parcels_need_only_one_pickup_order() -> None:
     from eve_courier_optimizer._native import IndexedRouteProblem
 
@@ -608,16 +633,41 @@ def test_identical_lane_with_different_pickup_expiry_requires_the_urgent_job_fir
     assert answer.route == [2, -2, 1, -1]
 
 
+def test_rejected_job_cannot_reduce_the_service_time_reserved_for_other_jobs() -> None:
+    from eve_courier_optimizer._native import IndexedRouteProblem
+
+    # The 20-point route fills all nine seconds. Beating it requires three
+    # 8-point jobs, so even the first of them needs room for six services.
+    problem = IndexedRouteProblem(
+        jump_distances=[[abs(i - j) for j in range(11)] for i in range(11)],
+        tasks=[(0, 7, 1, 1, 20, 9, 9, 0)] + [(start, 4, 1, 1, 8, 9, 9, 0) for start in range(3)],
+        finish_system=-1,
+        horizon_seconds=9,
+        seconds_per_jump=1,
+        service_seconds=1,
+        parcel_limit=4,
+        cargo_capacity=4,
+        collateral_budget=4,
+        rolling_collateral=False,
+    )
+    answer = problem.maximize_reward(20, 1).search
+    assert answer.complete and answer.reward == 20
+    # Four jumps plus six services cannot fit. Reject each cheaper job
+    # at its root, without enumerating any pickup or delivery orders.
+    assert answer.explored_states <= 3
+
+
 @pytest.mark.parametrize(("volume", "funds"), [(6, 5), (5, 6)])
-def test_cheaper_siblings_can_win_together_after_a_rejected_job(volume: int, funds: int) -> None:
+def test_smaller_jobs_can_outperform_a_higher_reward_on_the_same_lane(
+    volume: int, funds: int
+) -> None:
     from eve_courier_optimizer._native import IndexedRouteProblem
 
     # Seven seconds cover exactly three jumps and two pickup/delivery pairs.
-    # The unreachable listing must drop out of the service-time estimate.
+    # Only the two cheaper jobs fit the hold and wallet together.
     problem = IndexedRouteProblem(
-        jump_distances=[[0, 3, 9], [3, 0, 6], [9, 6, 0]],
+        jump_distances=[[0, 3], [3, 0]],
         tasks=[
-            (0, 2, 1, 1, 20, 7, 7, 0),
             (0, 1, volume, funds, 9, 7, 7, 0),
             (0, 1, 5, 5, 8, 7, 7, 0),
             (0, 1, 5, 5, 8, 7, 7, 0),
@@ -633,4 +683,4 @@ def test_cheaper_siblings_can_win_together_after_a_rejected_job(volume: int, fun
     )
     answer = problem.maximize_reward(9, 1).search
     assert answer.complete and answer.reward == 16
-    assert answer.route is not None and sorted(answer.route) == [-4, -3, 3, 4]
+    assert answer.route is not None and sorted(answer.route) == [-3, -2, 2, 3]

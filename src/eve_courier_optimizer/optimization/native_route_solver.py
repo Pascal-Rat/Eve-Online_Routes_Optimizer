@@ -6,6 +6,7 @@ import math
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
+from typing import NamedTuple
 
 from eve_courier_optimizer._native import ExactStrategy
 from eve_courier_optimizer._native import RewardSearchResult as NativeSearchResult
@@ -27,6 +28,11 @@ MAX_SEARCH_SECONDS = 86_400.0
 
 def _remaining_seconds(deadline: float) -> float:
     return min(MAX_SEARCH_SECONDS, max(0.0, deadline - time.perf_counter()))
+
+
+class _RepairStart(NamedTuple):
+    visits: list[int]
+    seed: int
 
 
 class NativeRouteSolver:
@@ -191,37 +197,52 @@ class NativeRouteSolver:
         route = self.native.encode_route(incumbent)
         if route is None or time.perf_counter() >= deadline:
             return incumbent
+        original = None if starting_route is incumbent else starting_route
+        starts = self._repair_starts(route, original, seed, workers)
         preferred = self.native.tasks_for_contracts(proposal)
+        answers = self._run_repairs(starts, preferred, ceiling, deadline)
 
-        def repair(attempt: tuple[list[int], int]) -> list[int] | None:
-            visits, random_seed = attempt
+        # The graph caches paths. Replay every changed proposal on this thread,
+        # even if a previous worker already found an improvement.
+        best = incumbent
+        for answer in answers:
+            if answer is None or answer == route:
+                continue
+            candidate = self._verify(answer)
+            if candidate.quality > best.quality:
+                best = candidate
+        return best
+
+    def _repair_starts(
+        self,
+        route: list[int],
+        starting_route: VerifiedRoute | None,
+        seed: int,
+        workers: int,
+    ) -> list[_RepairStart]:
+        count = min(workers, os.cpu_count() or 1) if workers > 1 else 1
+        starts = [_RepairStart(route, seed + offset) for offset in range(count)]
+        # A lower-paying start can escape a local optimum. Keep one attempt
+        # on the original route without displacing the incumbent's first try.
+        if count > 1 and starting_route is not None:
+            original = self.native.encode_route(starting_route)
+            if original is not None and original != route:
+                starts[-1] = _RepairStart(original, seed)
+        return starts
+
+    def _run_repairs(
+        self, starts: list[_RepairStart], preferred: list[int], ceiling: int, deadline: float
+    ) -> list[list[int] | None]:
+        def repair(start: _RepairStart) -> list[int] | None:
             seconds = _remaining_seconds(deadline)
             if seconds <= 0:
                 return None
             return self.native.indexed.improve_route(
-                visits, preferred, min(ceiling, 1 << 62), random_seed & 0xFFFFFFFF, seconds
+                start.visits, preferred, min(ceiling, 1 << 62), start.seed & 0xFFFFFFFF, seconds
             )
 
-        # A higher-paying starting route can lead repair to a worse local
-        # optimum. Give one worker the pre-search route when it differs.
-        count = min(workers, os.cpu_count() or 1) if workers > 1 else 1
-        if count == 1:
-            answers = [repair((route, seed))]
-        else:
-            starts = [(route, seed + offset) for offset in range(count)]
-            if starting_route is not None and starting_route is not incumbent:
-                original = self.native.encode_route(starting_route)
-                if original is not None and original != route:
-                    starts[-1] = (original, seed)
-            # Native calls release the GIL and only read the indexed problem.
-            # Replay on the calling thread since the graph caches paths.
-            with ThreadPoolExecutor(max_workers=count) as pool:
-                answers = list(pool.map(repair, starts))
-
-        best = incumbent
-        for answer in answers:
-            if answer is not None and answer != route:
-                improved = self._verify(answer)
-                if improved.quality > best.quality:
-                    best = improved
-        return best
+        if len(starts) == 1:
+            return [repair(starts[0])]
+        # Native calls release the GIL and only read the indexed problem.
+        with ThreadPoolExecutor(max_workers=len(starts)) as pool:
+            return list(pool.map(repair, starts))

@@ -174,3 +174,20 @@ Check matching problem fingerprints, solver settings and `native_engine` availab
 Compare verified reward, reward ceiling and elapsed time separately.
 Known optima include 96,151,527 ISK for the two-hour Empire transport and 25,330
 reward units for `clustered_rolling` with seed 17 (40 jobs in 600 seconds).
+
+## When the stop tree helps
+
+The [stop-order search](../native/stop_order_search.cpp) tries a minimum spanning tree
+on symmetric maps with 7–24 unfinished tasks when the crossing bound is unavailable.
+The scan is quadratic in distinct stops. The upper cutoff bounds it at 48 stops.
+Outside the window the solver still searches every order it cannot rule out.
+
+We replayed 216 hard market cases from the constructed route, allowing 2,097,152
+stop-order states per case. The default window completed 18 reward proofs, compared
+with 10 without the tree, 22 starting at five tasks and 11 starting at nine.
+Starting at five also cost more CPU in that run. No case reached 20 tasks, so
+the data cannot establish the best upper cutoff. The tests at 6, 7, 24 and 25
+tasks check correctness on both sides of the window.
+
+Before changing either cutoff, compare verified rewards and proofs at equal wall
+time on separate markets. A state count alone omits the cost of each tree scan.

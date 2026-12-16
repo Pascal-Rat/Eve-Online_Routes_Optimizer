@@ -70,24 +70,68 @@ int TaskSet::nextSetBit(int start) const {
     return -1;
 }
 
-// Shortcut any feasible continuation to the first visit to each distinct
-// intermediate system. The interior of that path spans them all. Even a
-// minimum spanning tree plus the cheapest links to its ends must fit.
+namespace {
+// A quadratic scan can cost more than trying a few orders. Cap its work
+// at 48 distinct stops (two per task). Outside this window the ordinary
+// exact search continues. See docs/BENCHMARKS.md for the trade-off.
+constexpr int minTreeTasks = 7;
+constexpr int maxTreeTasks = 24;
+constexpr std::size_t maxTreeStops = std::size_t{2} * maxTreeTasks;
+
+// Prim's algorithm. The first i stops form the tree. Each remaining stop
+// records its cheapest link to any member of that tree.
+bool spanningTreeFits(const JumpMatrix& distance, std::span<int> stops, int remainingJumps) {
+    std::array<int, maxTreeStops> cheapestLink;
+    for (std::size_t i = 1; i < stops.size(); ++i) {
+        cheapestLink[i] = distance[stops.front()][stops[i]];
+    }
+    for (std::size_t i = 1; i < stops.size(); ++i) {
+        auto nearest = i;
+        for (auto j = i + 1; j < stops.size(); ++j) {
+            if (cheapestLink[j] < cheapestLink[nearest]) {
+                nearest = j;
+            }
+        }
+        remainingJumps -= cheapestLink[nearest];
+        if (remainingJumps < 0) {
+            return false;
+        }
+        std::swap(stops[i], stops[nearest]);
+        std::swap(cheapestLink[i], cheapestLink[nearest]);
+        const auto& from = distance[stops[i]];
+        for (auto j = i + 1; j < stops.size(); ++j) {
+            cheapestLink[j] = std::min(cheapestLink[j], from[stops[j]]);
+        }
+    }
+    return true;
+}
+
+// Any feasible route can be shortened to visit each intermediate system once.
+// The interior spans those systems. The two end links cannot cost less than
+// the cheapest entry and exit, even if those minima use the same stop.
+int minimumEndLinks(const IndexedRouteProblem& problem, int system, std::span<const int> stops) {
+    int entry = problem.distance[system][stops.front()];
+    int exit = problem.jumpsToFinish(stops.front());
+    for (int stop : stops.subspan(1)) {
+        entry = std::min(entry, problem.distance[system][stop]);
+        exit = std::min(exit, problem.jumpsToFinish(stop));
+    }
+    return entry + exit;
+}
+} // namespace
+
 bool StopOrderSearch::canConnectStops(int system, int budget) const {
-    // Prim's quadratic scan pays off on medium manifests. Outside this
-    // range the ordinary reachability checks and exact search still run.
-    constexpr int maxTasks = 24;
     int count = waiting.count() + onBoard.count();
-    if (!problem.symmetric || count < 7 || count > maxTasks) {
+    if (!problem.symmetric || count < minTreeTasks || count > maxTreeTasks) {
         return true;
     }
-    std::array<int, std::size_t{2} * maxTasks> stops;
-    int size = 0;
+    std::array<int, maxTreeStops> stops;
+    std::size_t size = 0;
     auto add = [&](int stop) {
         if (stop == system || stop == problem.finishSystem) {
             return;
         }
-        for (int i = 0; i < size; ++i) {
+        for (std::size_t i = 0; i < size; ++i) {
             if (stops[i] == stop) {
                 return;
             }
@@ -102,35 +146,9 @@ bool StopOrderSearch::canConnectStops(int system, int budget) const {
     if (size < 2) {
         return true;
     }
-
-    int first = problem.distance[system][stops[0]];
-    int last = problem.jumpsToFinish(stops[0]);
-    std::array<int, std::size_t{2} * maxTasks> cheapest;
-    for (int i = 1; i < size; ++i) {
-        first = std::min(first, problem.distance[system][stops[i]]);
-        last = std::min(last, problem.jumpsToFinish(stops[i]));
-        cheapest[i] = problem.distance[stops[0]][stops[i]];
-    }
-    int cost = first + last;
-    for (int i = 1; i < size; ++i) {
-        int next = i;
-        for (int j = i + 1; j < size; ++j) {
-            if (cheapest[j] < cheapest[next]) {
-                next = j;
-            }
-        }
-        cost += cheapest[next];
-        if (cost > budget) {
-            return false;
-        }
-        std::swap(stops[i], stops[next]);
-        std::swap(cheapest[i], cheapest[next]);
-        const auto& from = problem.distance[stops[i]];
-        for (int j = i + 1; j < size; ++j) {
-            cheapest[j] = std::min(cheapest[j], from[stops[j]]);
-        }
-    }
-    return true;
+    auto intermediate = std::span(stops).first(size);
+    int interiorBudget = budget - minimumEndLinks(problem, system, intermediate);
+    return spanningTreeFits(problem.distance, intermediate, interiorBudget);
 }
 
 bool StopOrderSearch::canReachRemainingStops(const StopState& current) const {

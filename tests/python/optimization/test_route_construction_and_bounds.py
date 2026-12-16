@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import random
 from collections.abc import Sized
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import cast
 from unittest.mock import Mock
@@ -330,9 +330,18 @@ def test_initial_route_honours_active_load_and_reuses_only_released_funds(
     assert route.simulation.visits == tuple(expected)
 
 
-def test_parallel_repair_keeps_original_start_and_checks_every_new_route(
+@dataclass(frozen=True)
+class RepairScenario:
+    solver: NativeRouteSolver
+    indexed: Mock
+    incumbent: VerifiedRoute
+    original: VerifiedRoute
+
+
+@pytest.fixture
+def repair_case(
     now: datetime, tiny_graph: UniverseGraph, monkeypatch: pytest.MonkeyPatch
-) -> None:
+) -> RepairScenario:
     problem = RouteProblem.from_snapshot(
         make_snapshot(
             now,
@@ -349,43 +358,79 @@ def test_parallel_repair_keeps_original_start_and_checks_every_new_route(
         )
         return VerifiedRoute.verify(problem, tiny_graph, visits, (contract,))
 
-    original, incumbent = route(3), route(2)
-    builder = NativeRouteSolver(problem, tiny_graph)
+    solver = NativeRouteSolver(problem, tiny_graph)
     monkeypatch.setattr("os.cpu_count", lambda: 3)
     indexed = Mock()
-    monkeypatch.setattr(builder.native, "indexed", indexed)
+    monkeypatch.setattr(solver.native, "indexed", indexed)
+    return RepairScenario(solver, indexed, incumbent=route(2), original=route(3))
 
+
+def test_parallel_repair_can_improve_from_the_lower_paying_original(
+    repair_case: RepairScenario,
+) -> None:
     def repair(
         visits: list[int], preferred: list[int], ceiling: int, seed: int, seconds: float
     ) -> list[int]:
         assert 0 < seconds <= 86400
-        # The lower-paying original is the only one that finds the best job.
         return [1, -1] if visits == [3, -3] else visits
 
-    indexed.improve_route.side_effect = repair
-    best = builder.improve_route(
-        incumbent, (), ceiling=60, seed=47, deadline=math.inf, workers=4, starting_route=original
+    repair_case.indexed.improve_route.side_effect = repair
+    best = repair_case.solver.improve_route(
+        repair_case.incumbent,
+        (),
+        ceiling=60,
+        seed=47,
+        deadline=math.inf,
+        workers=4,
+        starting_route=repair_case.original,
     )
     assert best is not None and best.reward_units == 30
-    assert sorted((c.args[0], c.args[3]) for c in indexed.improve_route.call_args_list) == [
+    calls = repair_case.indexed.improve_route.call_args_list
+    assert sorted((c.args[0], c.args[3]) for c in calls) == [
         ([2, -2], 47),
         ([2, -2], 48),
         ([3, -3], 47),
     ]
 
-    indexed.improve_route.reset_mock()
-    indexed.improve_route.side_effect = None
-    indexed.improve_route.return_value = [3, -3]
-    assert (
-        builder.improve_route(
-            incumbent, (), ceiling=60, seed=47, deadline=math.inf, starting_route=original
-        )
-        is incumbent
-    )
-    indexed.improve_route.assert_called_once()
 
-    # An invalid proposal cannot be ignored just because another worker
-    # already found an improvement.
-    indexed.improve_route.side_effect = [[1, -1], [-3, 3]]
+def test_single_worker_starts_from_the_incumbent_and_keeps_it_over_a_worse_route(
+    repair_case: RepairScenario,
+) -> None:
+    repair_case.indexed.improve_route.return_value = [3, -3]
+    best = repair_case.solver.improve_route(
+        repair_case.incumbent,
+        (),
+        ceiling=60,
+        seed=47,
+        deadline=math.inf,
+        starting_route=repair_case.original,
+    )
+    assert best is repair_case.incumbent
+    repair_case.indexed.improve_route.assert_called_once()
+    assert repair_case.indexed.improve_route.call_args.args[0] == [2, -2]
+
+
+def test_repair_replays_every_changed_route_even_after_an_improvement(
+    repair_case: RepairScenario,
+) -> None:
+    repair_case.indexed.improve_route.side_effect = [[1, -1], [-3, 3]]
     with pytest.raises(RuntimeError, match="failed independent verification"):
-        builder.improve_route(incumbent, (), ceiling=60, seed=47, deadline=math.inf, workers=2)
+        repair_case.solver.improve_route(
+            repair_case.incumbent, (), ceiling=60, seed=47, deadline=math.inf, workers=2
+        )
+
+
+def test_repair_skips_native_work_when_the_deadline_expires_before_dispatch(
+    repair_case: RepairScenario, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ticks = iter([1.0, 2.0])
+    monkeypatch.setattr("time.perf_counter", lambda: next(ticks))
+    best = repair_case.solver.improve_route(
+        repair_case.incumbent,
+        (),
+        ceiling=60,
+        seed=47,
+        deadline=2.0,
+    )
+    assert best is repair_case.incumbent
+    repair_case.indexed.improve_route.assert_not_called()
