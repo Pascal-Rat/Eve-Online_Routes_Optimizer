@@ -5,11 +5,8 @@
 
 namespace courier {
 std::optional<Lane> singleLane(const IndexedRouteProblem& problem) {
-    // Packing recurses once per parcel. Larger manifests use the explicit
-    // stack in the general search, which has no such depth limit.
-    constexpr int maxPackingDepth = 1024;
     if (problem.rollingCollateral || problem.mandatoryCount || !problem.symmetric ||
-        problem.tasks.empty() || problem.tasks.size() > maxPackingDepth ||
+        problem.tasks.empty() ||
         Amount(problem.jumpsToFinish(0)) * problem.secondsPerJump > problem.horizonSeconds) {
         return std::nullopt;
     }

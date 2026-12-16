@@ -138,3 +138,40 @@ def test_native_corridor_proof_uses_no_cp_sat(monkeypatch: pytest.MonkeyPatch) -
     assert result.certificate.feasibility_verified
     assert result.certificate.solver_status == "SINGLE_LANE_PACKING_OPTIMAL"
     assert result.total_reward_units == result.certificate.best_bound_units == 7371
+
+
+@pytest.mark.parametrize("count", [1024, 1025])
+def test_one_more_listing_keeps_the_same_packing_proof(count: int) -> None:
+    from benchmarks.run_stress import prepare_synthetic
+
+    graph, problem = prepare_synthetic("corridor_capacity", seed=17, listings=count)
+    result = RouteOptimizer(
+        problem,
+        graph,
+        config=SolverConfig(max_time_seconds=5, minimize_finish_time_after_proof=False),
+    ).solve()
+    assert len(problem.contracts) == count
+    assert result.certificate.solver_status == "SINGLE_LANE_PACKING_OPTIMAL"
+    assert result.certificate.best_bound_units == result.total_reward_units == 11_759
+    assert result.finish_seconds == 688
+
+
+def test_packing_handles_the_largest_native_manifest_without_recursion() -> None:
+    from eve_courier_optimizer._native import IndexedRouteProblem
+
+    count = 65_535
+    problem = IndexedRouteProblem(
+        jump_distances=[[0, 1], [1, 0]],
+        tasks=[(0, 1, 1, 0, 1, 100_000, 100_000, 0)] * count,
+        finish_system=0,
+        horizon_seconds=100_000,
+        seconds_per_jump=1,
+        service_seconds=0,
+        parcel_limit=count,
+        cargo_capacity=count,
+        collateral_budget=0,
+        rolling_collateral=False,
+    )
+    answer = problem.solve_single_lane(-1, 5)
+    assert answer is not None and answer.complete and answer.reward == count
+    assert answer.route is not None and len(answer.route) == 2 * count

@@ -10,14 +10,23 @@ struct TripLoad {
     bool operator==(const TripLoad&) const = default;
 };
 
+// Each parent records which parcel it just loaded and the next trip to try.
+// Skipping a parcel advances the current frame without growing the stack.
+struct PackingFrame {
+    int task;
+    Amount elapsed, funds, reward;
+    int nextTrip = 0;
+    int skipped = -1;
+};
+
 class SingleLaneSearch {
     const IndexedRouteProblem& problem;
     const Clock::time_point deadline;
     const Amount firstTripSeconds, roundTripSeconds;
     std::vector<TripLoad> trips;
-    std::vector<int> assignment;
+    std::vector<PackingFrame> stack;
     std::vector<Amount> rewardPrefix{0}, lightestRemaining;
-    std::optional<VisitSequence> route;
+    std::optional<std::vector<std::vector<int>>> bestLoads;
     Amount bestReward;
     std::uint64_t states = 0;
 
@@ -32,7 +41,7 @@ class SingleLaneSearch {
             }
             return int(count);
         };
-        int slots = 0;
+        Amount slots = 0;
         for (auto trip : trips) {
             slots += space(trip);
         }
@@ -40,82 +49,101 @@ class SingleLaneSearch {
         Amount spare = problem.horizonSeconds - elapsed;
         if (travel <= spare) {
             Amount extra = 1 + (spare - travel) / roundTripSeconds;
-            slots += int(std::min(extra, Amount(problem.tasks.size()))) * space({});
+            slots += std::min(extra, Amount(problem.tasks.size())) * space({});
         }
         if (problem.serviceSeconds) {
-            slots = int(std::min<Amount>(slots, spare / (2LL * problem.serviceSeconds)));
+            slots = std::min<Amount>(slots, spare / (2LL * problem.serviceSeconds));
         }
-        return std::min(slots, int(problem.tasks.size()) - nextTask);
+        return int(std::min<Amount>(slots, int(problem.tasks.size()) - nextTask));
     }
 
-    void saveBestPacking(int nextTask, Amount reward) {
-        bestReward = reward;
-        route.emplace();
-        for (int tripIndex = 0; tripIndex < int(trips.size()); ++tripIndex) {
-            for (int sign : {1, -1}) {
-                for (int taskIndex = 0; taskIndex < nextTask; ++taskIndex) {
-                    if (assignment[taskIndex] == tripIndex) {
-                        route->push_back(sign * (taskIndex + 1));
-                    }
-                }
-            }
+    void rememberPacking() {
+        bestReward = stack.back().reward;
+        bestLoads.emplace(trips.size());
+        for (std::size_t i = 0; i + 1 < stack.size(); ++i) {
+            const auto& choice = stack[i];
+            (*bestLoads)[choice.nextTrip - 1].push_back(choice.task + 1);
         }
     }
 
-    bool assignNextParcel(int taskIndex, Amount elapsed, Amount funds, Amount reward) {
-        if (++states % 1024 == 0 && Clock::now() >= deadline) {
+    // Already tried a higher-paying parcel on this lane? If it used no
+    // more space or collateral, it could replace this one in any completion.
+    bool dominated(const PackingFrame& frame) const {
+        if (frame.skipped < 0) {
             return false;
         }
-        if (reward > bestReward) {
-            saveBestPacking(taskIndex, reward);
-        }
-        if (taskIndex == int(problem.tasks.size())) {
-            return true;
-        }
-        int slots = remainingSlotBound(taskIndex, elapsed);
-        if (reward + (rewardPrefix[taskIndex + slots] - rewardPrefix[taskIndex]) <= bestReward) {
-            return true;
-        }
+        const auto& earlier = problem.tasks[frame.skipped];
+        const auto& job = problem.tasks[frame.task];
+        return earlier.volume <= job.volume && earlier.collateral <= job.collateral;
+    }
 
-        const auto& job = problem.tasks[taskIndex];
-        if (job.collateral <= funds) {
-            int tripCount = int(trips.size());
-            for (int tripIndex = 0; tripIndex <= tripCount; ++tripIndex) {
-                Amount finishSeconds = elapsed + 2LL * problem.serviceSeconds;
-                TripLoad previousLoad;
-                if (tripIndex == tripCount) {
-                    finishSeconds += tripCount ? roundTripSeconds : firstTripSeconds;
-                } else {
-                    previousLoad = trips[tripIndex];
-                    // Equal loads and counts make two trips interchangeable.
-                    if (std::find(trips.begin(), trips.begin() + tripIndex, previousLoad) !=
-                        trips.begin() + tripIndex) {
-                        continue;
-                    }
-                }
-                if (finishSeconds > problem.horizonSeconds ||
-                    previousLoad.count >= problem.parcelLimit ||
-                    job.volume > problem.cargoCapacity - previousLoad.load) {
-                    continue;
-                }
-                if (tripIndex == tripCount) {
-                    trips.emplace_back();
-                }
-                trips[tripIndex] = {previousLoad.load + job.volume, previousLoad.count + 1};
-                assignment[taskIndex] = tripIndex;
-                if (!assignNextParcel(taskIndex + 1, finishSeconds, funds - job.collateral,
-                                      reward + job.reward)) {
-                    return false;
-                }
-                if (tripIndex == tripCount) {
-                    trips.pop_back();
-                } else {
-                    trips[tripIndex] = previousLoad;
-                }
+    bool tryLoad(PackingFrame& frame) {
+        const auto& job = problem.tasks[frame.task];
+        if (job.collateral > frame.funds) {
+            return false;
+        }
+        while (frame.nextTrip <= int(trips.size())) {
+            int index = frame.nextTrip++;
+            bool newTrip = index == int(trips.size());
+            Amount elapsed = frame.elapsed + 2LL * problem.serviceSeconds;
+            if (newTrip) {
+                elapsed += trips.empty() ? firstTripSeconds : roundTripSeconds;
+            }
+            TripLoad load = newTrip ? TripLoad{} : trips[index];
+            if (elapsed > problem.horizonSeconds || load.count >= problem.parcelLimit ||
+                job.volume > problem.cargoCapacity - load.load) {
+                continue;
+            }
+            // Equal loads and counts make two trips interchangeable.
+            if (!newTrip &&
+                std::find(trips.begin(), trips.begin() + index, load) != trips.begin() + index) {
+                continue;
+            }
+            if (newTrip) {
+                trips.emplace_back();
+            }
+            trips[index] = {load.load + job.volume, load.count + 1};
+            stack.push_back({frame.task + 1, elapsed, frame.funds - job.collateral,
+                             frame.reward + job.reward, 0, frame.skipped});
+            return true;
+        }
+        return false;
+    }
+
+    void backtrack() {
+        stack.pop_back();
+        if (stack.empty()) {
+            return;
+        }
+        const auto& parent = stack.back();
+        auto& trip = trips[parent.nextTrip - 1];
+        trip.load -= problem.tasks[parent.task].volume;
+        if (--trip.count == 0) {
+            trips.pop_back(); // Only the last trip can become empty.
+        }
+    }
+
+    bool canImprove(const PackingFrame& frame) const {
+        if (frame.task == int(problem.tasks.size())) {
+            return false;
+        }
+        int slots = remainingSlotBound(frame.task, frame.elapsed);
+        return frame.reward + (rewardPrefix[frame.task + slots] - rewardPrefix[frame.task]) >
+               bestReward;
+    }
+
+    std::optional<VisitSequence> bestRoute() const {
+        if (!bestLoads) {
+            return std::nullopt;
+        }
+        VisitSequence route;
+        for (const auto& load : *bestLoads) {
+            route.insert(route.end(), load.begin(), load.end());
+            for (int code : load) {
+                route.push_back(-code);
             }
         }
-        assignment[taskIndex] = -1;
-        return assignNextParcel(taskIndex + 1, elapsed, funds, reward);
+        return route;
     }
 
   public:
@@ -126,8 +154,7 @@ class SingleLaneSearch {
                                   problem.jumpsToFinish(to)) *
                            problem.secondsPerJump),
           roundTripSeconds(2LL * problem.distance[from][to] * problem.secondsPerJump),
-          assignment(problem.tasks.size()), lightestRemaining(problem.tasks.size()),
-          bestReward(rewardFloor) {
+          lightestRemaining(problem.tasks.size()), bestReward(rewardFloor) {
         for (const auto& job : problem.tasks) {
             rewardPrefix.push_back(rewardPrefix.back() + job.reward);
         }
@@ -139,10 +166,33 @@ class SingleLaneSearch {
     }
 
     RewardSearchResult maximizeReward() {
-        bool complete = Clock::now() < deadline &&
-                        assignNextParcel(0, 0, problem.collateralBudget, 0) &&
-                        Clock::now() < deadline;
-        return {complete, bestReward, route, states};
+        stack.push_back({0, 0, problem.collateralBudget, 0});
+        while (!stack.empty()) {
+            auto& current = stack.back();
+            if (++states % 1024 == 1 && Clock::now() >= deadline) {
+                if (current.reward > bestReward) {
+                    rememberPacking();
+                }
+                return {false, bestReward, bestRoute(), states};
+            }
+            // Rewards are nonnegative. Only copy a load when leaving its branch.
+            if (!canImprove(current)) {
+                if (current.reward > bestReward) {
+                    rememberPacking();
+                }
+                backtrack();
+                continue;
+            }
+            if (!dominated(current)) {
+                if (tryLoad(current)) {
+                    continue;
+                }
+                current.skipped = current.task;
+            }
+            ++current.task;
+            current.nextTrip = 0;
+        }
+        return {true, bestReward, bestRoute(), states};
     }
 };
 } // namespace

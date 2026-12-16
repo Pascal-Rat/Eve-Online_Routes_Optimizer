@@ -186,11 +186,13 @@ def test_two_hour_empire_full_pool_proof() -> None:
 
     graph, problem = prepare_case("empire_dst_2h")
     assert len(problem.contracts) == 119
+    # Instrumented builds need more time for the same exhaustive proof.
+    # This test checks the certificate. Timings are tracked by the benchmarks.
     result = RouteOptimizer(
         problem,
         graph,
         config=SolverConfig(
-            max_time_seconds=10, random_seed=17, minimize_finish_time_after_proof=False
+            max_time_seconds=60, random_seed=17, minimize_finish_time_after_proof=False
         ),
     ).solve()
     cert = result.certificate
