@@ -52,8 +52,6 @@ def default_workspace_path() -> Path:
 
     if sys.platform == "win32" and os.environ.get("LOCALAPPDATA"):
         return Path(os.environ["LOCALAPPDATA"]) / "EveCourierRouteOptimizer"
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "EveCourierRouteOptimizer"
     xdg_data_home = os.environ.get("XDG_DATA_HOME")
     base = Path(xdg_data_home) if xdg_data_home else Path.home() / ".local" / "share"
     return base / "eve-courier-route-optimizer"

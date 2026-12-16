@@ -11,7 +11,6 @@ Use `eve-courier web --workspace PATH` to choose another folder.
 | Platform | Default workspace |
 | --- | --- |
 | Linux | `$XDG_DATA_HOME/eve-courier-route-optimizer` or `~/.local/share/eve-courier-route-optimizer` |
-| macOS | `~/Library/Application Support/EveCourierRouteOptimizer` |
 | Windows | `%LOCALAPPDATA%/EveCourierRouteOptimizer` |
 
 If another tab changes the trip, reload and review it. If the file is corrupt, restore a valid

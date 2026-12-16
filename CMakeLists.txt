@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.24...4.0)
 project(courier LANGUAGES CXX)
+if(APPLE)
+    message(FATAL_ERROR "EVE Courier supports Linux and Windows only.")
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
@@ -33,9 +37,7 @@ pybind11_add_module(_bounds NO_EXTRAS
 target_link_libraries(_bounds PRIVATE ortools::ortools)
 # Match the prebuilt SDK: Abseil adds iterator-generation fields under ASan.
 target_compile_definitions(_bounds PRIVATE NDEBUG_SANITIZER)
-if(APPLE)
-    set_target_properties(_bounds PROPERTIES INSTALL_RPATH "@loader_path")
-elseif(UNIX)
+if(UNIX)
     set_target_properties(_bounds PROPERTIES INSTALL_RPATH "$ORIGIN")
 endif()
 install(TARGETS _native _bounds DESTINATION eve_courier_optimizer)

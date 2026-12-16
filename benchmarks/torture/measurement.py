@@ -72,12 +72,11 @@ def check_optimum(result: SolveResult, optimum: int | None) -> None:
 
 def _worker_peak_mib() -> float | None:
     """Process high-water mark, including the graph and any earlier cases."""
-    if sys.platform not in {"linux", "darwin"}:
+    if sys.platform != "linux":
         return None
     import resource
 
-    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    return peak / (1024**2 if sys.platform == "darwin" else 1024)
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
 
 
 def measure(

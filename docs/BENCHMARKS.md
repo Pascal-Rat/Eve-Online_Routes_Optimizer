@@ -6,9 +6,9 @@ For normal play use the [prebuilt wheels](../README.md). To build from source, i
 Python 3.12+, a C++20 compiler and the usual platform build tools. In a virtual environment,
 run `python -m pip install .` then `eve-courier web`.
 
-CMake downloads a checksum-pinned OR-Tools C++ 9.15.6755 SDK on Linux x64, macOS
-(Apple Silicon or Intel) and Windows x64. To supply it locally, set `ORTOOLS_ROOT` to the
-extracted SDK directory before building. Python OR-Tools is only used for development.
+On Linux x64 and Windows x64, CMake downloads the OR-Tools C++ 9.15.6755 SDK and
+verifies its checksum. To supply it locally, set `ORTOOLS_ROOT` to the extracted SDK
+directory before building. Python OR-Tools is only used for development.
 
 ## Plan from a scan
 
@@ -115,9 +115,10 @@ python -m benchmarks.run_torture --desktop --extend-from 5 --time-limit 15 \
   --output benchmarks/results/extensions.jsonl
 ```
 
-On Linux and macOS, `worker_peak_mib` includes the graph and earlier cases in that
-process. Run one case per process to isolate its peak. Keep separate reports for
-different snapshots, budgets or worker counts. The HTML groups by case ID.
+On Linux, `worker_peak_mib` includes the graph and earlier cases in that process.
+Run one case per process to isolate its peak. On Windows the field is empty.
+Keep separate reports for different snapshots, budgets or worker counts.
+The HTML groups by case ID.
 
 ## Regression checks
 

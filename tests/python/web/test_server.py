@@ -740,13 +740,13 @@ def test_web_workspace_platform_defaults(monkeypatch: pytest.MonkeyPatch, tmp_pa
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "win"))
     assert default_workspace_path() == tmp_path / "win" / "EveCourierRouteOptimizer"
 
-    monkeypatch.setattr(sys, "platform", "darwin")
-    assert "Library/Application Support/EveCourierRouteOptimizer" in str(default_workspace_path())
-
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.delenv("LOCALAPPDATA", raising=False)
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
     assert default_workspace_path() == tmp_path / "xdg" / "eve-courier-route-optimizer"
+
+    monkeypatch.delenv("XDG_DATA_HOME")
+    assert default_workspace_path() == Path.home() / ".local/share/eve-courier-route-optimizer"
 
 
 def test_run_local_web_ui_lifecycle(
